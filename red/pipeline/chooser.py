@@ -47,7 +47,7 @@ class StagedHybridChooser:
             return Choice(index=d['action'], source='rl:' + routed, meta={**meta, 'layer': 'rl'})
 
         opts = llm_options(candidates, qm[:, mh], mask)   # legal, one per label; the LLM index refers to opts
-        main_head_q = qm[opts, mh] if self.acceptance.top_m is not None else None
+        opts_qm = qm[opts]                               # [n_opts, K] — Q-matrix for legal options only
         prompt = build_prompt(candidates, knowledge, tick, opts, goal=self.prompt_goal)
         for layer, llm in (('llm', self.llm_local), ('api', self.llm_api)):
             if llm is None:
@@ -59,7 +59,7 @@ class StagedHybridChooser:
                  'error': res.error, 'text': res.text})
             if not res.ok:
                 continue
-            verdict = self.acceptance.accept(res.text, len(opts), main_head_q)
+            verdict = self.acceptance.accept(res.text, len(opts), opts_qm)
             if verdict['accepted']:
                 return Choice(index=opts[verdict['index']], source=layer, meta={**meta, 'layer': layer})
             meta.setdefault('rejections', []).append({'layer': layer, 'reason': verdict['reason']})

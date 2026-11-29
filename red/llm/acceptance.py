@@ -1,9 +1,14 @@
-"""Acceptance Gate for an LLM-proposed action (decision D7).
+"""Acceptance Gate for an LLM-proposed action.
 
-Default (D7 = (1)+(2)): accept iff the output parses to an index AND that index is a legal candidate.
-Optional strict mode (3): the proposed action's main-head Q must be within the top ``m`` candidates, with
-``m`` chosen on validation seeds. The index safety means the LLM can never invent an out-of-set action, so
-the 22-feature contract and native action indices are never touched.
+An LLM-proposed candidate index is accepted when:
+  (1) the output parses to a single non-negative integer, optionally prefixed 'ACTION:',
+  (2) the index is within the legal candidate range [0, n_candidates),
+  (3) when a Q-matrix is supplied: at least ``min_vote_fraction`` of the K bootstrapped heads
+      also choose that same index as their argmax (K-head majority vote).
+
+Rule (3) ties the LLM's choice back to the RL ensemble: the LLM is only trusted when the
+RL heads broadly agree it is a good pick.  When ``q_matrix`` is None the gate falls back to
+rules (1)+(2) only, so callers that have no RL model still work.
 """
 import re
 
@@ -21,21 +26,29 @@ def parse_action_index(text):
 
 
 class AcceptanceGate:
-    def __init__(self, top_m=None):
-        self.top_m = top_m                      # None -> rule (3) off
+    def __init__(self, min_vote_fraction: float = 0.5):
+        self.min_vote_fraction = min_vote_fraction   # fraction of K heads that must agree
 
-    def accept(self, text, n_candidates, main_head_q=None):
-        """Return {accepted, index, reason}. ``main_head_q`` ([N] Q of the main head) is only needed when
-        ``top_m`` is set."""
+    def accept(self, text: str, n_candidates: int, q_matrix=None) -> dict:
+        """Return {accepted, index, reason, votes, k}.
+
+        ``q_matrix`` is the full [N candidates, K heads] Q-value array from the RL ensemble.
+        When supplied, rule (3) applies: the LLM's chosen index must be the argmax of at least
+        ``min_vote_fraction * K`` heads.  Pass None to skip the vote check.
+        """
         idx = parse_action_index(text)
         if idx is None:
-            return {'accepted': False, 'index': None, 'reason': 'unparseable'}
+            return {'accepted': False, 'index': None, 'reason': 'unparseable', 'votes': 0, 'k': 0}
         if not 0 <= idx < n_candidates:
-            return {'accepted': False, 'index': idx, 'reason': 'out_of_range'}
-        if self.top_m is not None:
-            if main_head_q is None:
-                return {'accepted': False, 'index': idx, 'reason': 'no_q_for_top_m'}
-            order = list(np.argsort(np.asarray(main_head_q, dtype=np.float64))[::-1])
-            if idx not in order[:self.top_m]:
-                return {'accepted': False, 'index': idx, 'reason': 'not_in_top_m'}
-        return {'accepted': True, 'index': idx, 'reason': 'ok'}
+            return {'accepted': False, 'index': idx, 'reason': 'out_of_range', 'votes': 0, 'k': 0}
+        if q_matrix is not None:
+            q = np.asarray(q_matrix, dtype=np.float64)   # [N, K]
+            head_picks = q.argmax(axis=0)                 # [K] — each head's preferred candidate
+            votes = int(np.sum(head_picks == idx))
+            k = q.shape[1]
+            if votes < self.min_vote_fraction * k:
+                return {'accepted': False, 'index': idx,
+                        'reason': f'vote {votes}/{k} < {self.min_vote_fraction}',
+                        'votes': votes, 'k': k}
+            return {'accepted': True, 'index': idx, 'reason': 'ok', 'votes': votes, 'k': k}
+        return {'accepted': True, 'index': idx, 'reason': 'ok', 'votes': 0, 'k': 0}
