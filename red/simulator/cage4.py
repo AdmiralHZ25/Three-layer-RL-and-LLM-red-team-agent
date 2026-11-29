@@ -32,11 +32,12 @@ from CybORG.Shared.Enums import TernaryEnum
 from CybORG.Simulator.Actions import InvalidAction
 from CybORG.Simulator.Scenarios import EnterpriseScenarioGenerator
 
+from red.caldera.mapping import TACTIC_NAMES, CAGE4_TO_TACTIC
+
 REDS = [f'red_agent_{i}' for i in range(6)]
-NAMES = ('AggressiveServiceDiscovery', 'DegradeServices', 'DiscoverDeception',
-         'DiscoverRemoteSystems', 'ExploitRemoteService', 'Impact',
-         'PrivilegeEscalate', 'Sleep', 'StealthServiceDiscovery', 'Withdraw')
-DIM = len(NAMES) + 12
+# NAMES is now the 8-class ATT&CK tactic set (replaces CAGE-4 10-class encoding, 2026-11-30).
+NAMES = TACTIC_NAMES
+DIM = len(NAMES) + 12  # = 20
 
 
 def zone(host):
@@ -160,7 +161,7 @@ def candidates(env, knowledge, tick, horizon, mask_last_withdraw=False):
             continue
         space = env.get_action_space(agent)
         for cls in sorted(space['action'], key=lambda c: c.__name__):
-            if not space['action'][cls] or cls.__name__ not in NAMES:
+            if not space['action'][cls] or CAGE4_TO_TACTIC.get(cls.__name__) is None:
                 continue
             keys, choices = [], []
             for name, param in inspect.signature(cls).parameters.items():
@@ -188,7 +189,7 @@ def candidates(env, knowledge, tick, horizon, mask_last_withdraw=False):
                         continue
                     repeat = knowledge.attempts[(agent, cls.__name__, str(target))]
                     vector = np.zeros(DIM, dtype=np.float32)
-                    vector[NAMES.index(cls.__name__)] = 1
+                    vector[NAMES.index(CAGE4_TO_TACTIC[cls.__name__])] = 1
                     vector[len(NAMES):] = [tick / horizon, min(len(knowledge.known), 100)/100,
                         min(len(space['ip_address']) and sum(space['ip_address'].values()), 100)/100,
                         min(len(knowledge.current_sessions[agent]), 10)/10,

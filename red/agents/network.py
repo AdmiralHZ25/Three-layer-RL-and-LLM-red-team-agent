@@ -1,13 +1,14 @@
 """Multi-head Q-network for bootstrapped DDQN over legal candidates.
 
-A shared torso (default 22 -> 128 -> 128, ReLU) feeds K linear heads. Input is a stack of per-candidate
+A shared torso (default 20 -> 128 -> 128, ReLU) feeds K linear heads. Input is a stack of per-candidate
 feature vectors [N, D]; output is [N, K]: the Q-value of every candidate under every head.
-Same feature layout as red.rl.ddqn.network (FEATURE_DIM = 22). No CybORG imports.
+Feature layout: 8 ATT&CK tactic one-hot + 12 context values = 20 dims (updated 2026-11-30 from 22).
+No CybORG imports.
 """
 import torch
 from torch import nn
 
-FEATURE_DIM = 22
+FEATURE_DIM = 20
 
 
 class MultiHeadQNet(nn.Module):

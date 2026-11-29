@@ -27,7 +27,7 @@ import numpy as np
 
 from red.agents.transition import Transition, pack_transitions, unpack_transitions
 from red.caldera.features import caldera_features
-from red.caldera.mapping import cage_class
+from red.caldera.mapping import tactic_class
 
 # Matches CAGE-4 reward weights used during simulation training.
 STEP_COST = -0.05
@@ -70,7 +70,7 @@ class CalderaExperienceRecorder:
 
     # ------------------------------------------------------------------
     def _feature_for(self, link, tick: int) -> Optional[np.ndarray]:
-        cls = cage_class(getattr(link, 'technique_id', None))
+        cls = tactic_class(getattr(link, 'tactic', None))
         if cls is None:
             return None
         return caldera_features(cls, tick, self.max_steps)
@@ -82,7 +82,7 @@ class CalderaExperienceRecorder:
             if f is not None:
                 feats.append(f)
         if not feats:
-            return np.zeros((0, feats[0].shape[0] if feats else 22), dtype=np.float32)
+            return np.zeros((0, feats[0].shape[0] if feats else 20), dtype=np.float32)
         return np.stack(feats, axis=0)
 
     # ------------------------------------------------------------------

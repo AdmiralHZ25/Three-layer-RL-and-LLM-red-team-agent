@@ -18,7 +18,7 @@ from red.llm import AcceptanceGate
 
 from .executor import build_link_prompt
 from .features import caldera_features
-from .mapping import cage_class
+from .mapping import tactic_class
 
 MODES = ('llm', 'rl', 'rl+llm')
 
@@ -55,26 +55,26 @@ class RlChooser:
 
     def choose(self, links, stage=None, tick=0, horizon=1, history=None):
         # history is accepted so that every chooser has one signature; RL uses numeric features, not text.
-        eligible = [i for i, l in enumerate(links) if cage_class(l.technique_id)]
+        eligible = [i for i, l in enumerate(links) if tactic_class(l.tactic)]
         if not eligible:
             return None, {'source': 'rl_no_mapped_candidate'}
-        classes = [cage_class(links[i].technique_id) for i in eligible]
-        feats = np.stack([caldera_features(c, tick, horizon) for c in classes])
+        tactics = [tactic_class(links[i].tactic) for i in eligible]
+        feats = np.stack([caldera_features(t, tick, horizon) for t in tactics])
         qm = self.agent.q_matrix(feats).detach().cpu().numpy().astype(np.float64)
         d = self.gate.decide(qm, self.agent.cfg.main_head)
         pick = d['action']
-        info = {'source': 'RL', 'cage_class': classes[pick], 'tau': d['tau'], 'sigma': d['sigma'],
+        info = {'source': 'RL', 'tactic': tactics[pick], 'tau': d['tau'], 'sigma': d['sigma'],
                 'gate_passed': d['passed']}
         return eligible[pick], info
 
     def vote(self, links, index, tick=0, horizon=1):
         """Acceptance Gate for an LLM action (solution overview, figure 6): at least half of the K heads must rank the
-        action first among the mapped candidates. An action without a CAGE class has no head to vote for it, so refused."""
-        eligible = [i for i, l in enumerate(links) if cage_class(l.technique_id)]
+        action first among the mapped candidates. An action without a mapped tactic has no head to vote for it, so refused."""
+        eligible = [i for i, l in enumerate(links) if tactic_class(l.tactic)]
         if index not in eligible:
             return {'accepted': False, 'mapped': False, 'votes': 0, 'heads': None}
-        classes = [cage_class(links[i].technique_id) for i in eligible]
-        feats = np.stack([caldera_features(c, tick, horizon) for c in classes])
+        tactics = [tactic_class(links[i].tactic) for i in eligible]
+        feats = np.stack([caldera_features(t, tick, horizon) for t in tactics])
         qm = self.agent.q_matrix(feats).detach().cpu().numpy().astype(np.float64)
         pos = eligible.index(index)
         heads = qm.shape[1]

@@ -1,12 +1,39 @@
-"""Mapping: MITRE ATT&CK technique of a Caldera ability -> one CAGE-4 action class.
+"""Mapping: Caldera ability tactic -> one ATT&CK tactic class (8 classes, replaces CAGE-4 10-class encoding).
 
-Design note: each row is a judgment call; ATT&CK and CAGE-4 do not align one-to-one. A technique maps to
-the CAGE-4 class that best describes its strategic role in the kill chain. A candidate without a row is
-not ranked by the RL agent; the LLM can still choose it. Edit the table, then run tests/test_caldera_runner.py.
+Design note (updated 2026-11-30): the RL feature now uses the ability's native ATT&CK tactic directly
+(link.tactic), not a CAGE-4 approximation. TACTIC_NAMES is the canonical 8-class set from Caldera's
+Windows ability set. DIM drops from 22 to 20 (8 one-hot + 12 context values). Retraining required.
 
-Techniques ordered by frequency in actual Caldera runs (from runs/caldera/*/steps.jsonl, 2026-11-19).
+Legacy CAGE_CLASSES and TECHNIQUE_TO_CLASS kept for backward-compatibility with existing checkpoints
+and test fixtures; new code should call tactic_class() instead.
 """
 
+# ── New 8-class ATT&CK tactic encoding (source of truth for feature vectors) ──────────────────────
+TACTIC_NAMES = ('collection', 'credential-access', 'defense-evasion', 'execution',
+                'impact', 'lateral-movement', 'persistence', 'privilege-escalation')
+
+# Bridge: CAGE-4 simulator action class name -> ATT&CK tactic (None = not mappable, skip).
+CAGE4_TO_TACTIC = {
+    'AggressiveServiceDiscovery': 'execution',
+    'DegradeServices':            'impact',
+    'DiscoverDeception':          'defense-evasion',
+    'DiscoverRemoteSystems':      'collection',
+    'ExploitRemoteService':       'execution',
+    'Impact':                     'impact',
+    'PrivilegeEscalate':          'privilege-escalation',
+    'Sleep':                      None,
+    'StealthServiceDiscovery':    'collection',
+    'Withdraw':                   None,
+}
+
+
+def tactic_class(tactic):
+    """ATT&CK tactic string for a Caldera link tactic (link.tactic). None when not in TACTIC_NAMES."""
+    t = (tactic or '').lower().strip()
+    return t if t in TACTIC_NAMES else None
+
+
+# ── Legacy CAGE-4 10-class encoding (kept for backward compatibility) ────────────────────────────
 # Same names and order as red.simulator.cage4.NAMES (the test suite checks that they match).
 CAGE_CLASSES = ('AggressiveServiceDiscovery', 'DegradeServices', 'DiscoverDeception',
                 'DiscoverRemoteSystems', 'ExploitRemoteService', 'Impact',
