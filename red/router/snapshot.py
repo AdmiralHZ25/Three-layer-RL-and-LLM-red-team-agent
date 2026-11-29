@@ -6,6 +6,11 @@ right before ``inner.choose`` (the Chooser seam).
 
 ``router_stage_provider`` plugs the Stage Router into ``StagedHybridChooser`` as its ``stage_provider``:
 it returns the key of exactly ONE specialist. UNKNOWN / AMBIGUOUS go to the general agent (``GENERAL``).
+
+``experimental_candidate_predicates`` -- EXPERIMENTAL, NOT VALIDATED.
+Candidate-availability predicates for the Stage Router. These are heuristics based on which action
+classes the simulator makes available (precondition-gated). They are NOT proven sufficient for stage
+identification (gate-C not cleared); use only with --stage-predicates and treat results as exploratory.
 """
 from .stage_router import BSnapshot, Stage
 
@@ -29,6 +34,51 @@ def make_snapshot(knowledge, candidates, tick=None, horizon=None, cutoff_seq=Non
         attempts={k: v for k, v in knowledge.attempts.items() if v},
         candidates=tuple((c[0], type(c[1]).__name__ if c[1] is not None else '', c[3]) for c in candidates),
         tick=tick, horizon=horizon, cutoff_seq=cutoff_seq)
+
+
+def experimental_candidate_predicates():
+    """DEPRECATED — does NOT work in CAGE-4 because all action types are available from tick 0.
+    Use ``session_predicates()`` instead. Kept for reference only."""
+    _IMPACT_ACTIONS  = frozenset({'Impact', 'DegradeServices'})
+    _ADVANCE_ACTIONS = frozenset({'ExploitRemoteService', 'PrivilegeEscalate'})
+
+    def _has(snap, action_set):
+        return any(c[1] in action_set for c in snap.candidates)
+
+    return {
+        Stage.IMPACT:    lambda snap, agent, scope: _has(snap, _IMPACT_ACTIONS),
+        Stage.LATERAL_MOVEMENT: lambda snap, agent, scope: (
+            _has(snap, _ADVANCE_ACTIONS) and not _has(snap, _IMPACT_ACTIONS)),
+        Stage.RECON:     lambda snap, agent, scope: (
+            not _has(snap, _ADVANCE_ACTIONS) and not _has(snap, _IMPACT_ACTIONS)),
+    }
+
+
+def session_predicates():
+    """EXPERIMENTAL — gate-C NOT cleared. Stage predicates using attempt history from knowledge.
+
+    Only IMPACT is included. It fires once Impact or DegradeServices appear in ``snap.attempts``
+    — meaning the agent has already entered the impact phase (tried those actions at least once).
+    After it fires, the chooser routes to the 'impact' specialist; with the general agent registered
+    there, the IMPACT mask (Impact/DegradeServices/Sleep only) keeps the agent focused.
+
+    RECON and ADVANCE predicates are intentionally omitted to avoid masking actions needed for
+    lateral movement (all action types are available from tick 0 in CAGE-4; candidate-based
+    predicates are non-functional — see ``experimental_candidate_predicates``).
+
+    ``pipeline_eval.py`` registers the general checkpoint under the 'impact' key when
+    ``--stage-predicates`` is set so the mask actually activates (see ``route_and_mask``).
+    """
+    _IMPACT_NAMES = frozenset({'Impact', 'DegradeServices'})
+
+    def _impact_tried(snap, agent, scope):
+        # snap.attempts keys are (agent, action_name, target); fire once any impact action was tried
+        return any(
+            isinstance(k, tuple) and len(k) >= 2 and k[1] in _IMPACT_NAMES
+            for k in snap.attempts
+        )
+
+    return {Stage.IMPACT: _impact_tried}
 
 
 def router_stage_provider(router, horizon=None):

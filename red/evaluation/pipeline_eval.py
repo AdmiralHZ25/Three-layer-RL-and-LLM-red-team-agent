@@ -24,12 +24,12 @@ from red.simulator import cage4 as v3
 from red.simulator.episode import episode
 from red.evaluation import protocol as protocol_io
 from red.evaluation.metrics import _CsvAppender, finalize_row, summarize, write_json
-from red.router.snapshot import router_stage_provider
+from red.router.snapshot import router_stage_provider, session_predicates
 from red.router.stage_router import StageRouter
 
 ROOT = Path(__file__).resolve().parents[2]
 POLICY = 'pipeline'
-_SOURCE = {'rl': 'rl', 'llm': 'llm', 'api': 'llm', 'fallback': 'cadangan', 'sleep': 'sleep'}
+_SOURCE = {'rl': 'rl', 'llm': 'llm', 'api': 'llm', 'fallback': 'fallback', 'sleep': 'sleep'}
 
 
 def parse_seeds(spec):
@@ -114,6 +114,10 @@ def build_parser():
     p.add_argument('--llm-goal', action='store_true',
                    help='put the mission goal (red/llm/prompt.py GOAL_TEXT) in the LLM prompt; omit = original prompt')
     p.add_argument('--stage', help='fixed stage instead of the Stage Router (diagnostic use)')
+    p.add_argument('--stage-predicates', action='store_true',
+                   help='EXPERIMENTAL: inject session/attempt-based predicates into the Stage Router; '
+                        'gate-C not cleared, results are exploratory only. Activates IMPACT mask once '
+                        'Impact/DegradeServices appear in attempt history.')
     p.add_argument('--select', choices=('stage', 'maxq'), default='stage',
                    help="'stage' = Stage Router (or --stage); 'maxq' = specialist with the highest main-head Q, no stage prediction")
     p.add_argument('--gate-lock', type=Path, default=ROOT / 'configs' / 'gate_lock_2026-11-18.json')
@@ -155,18 +159,27 @@ def main(argv=None):
     if a.llm:
         from red.llm.factory import make_llm
         llm = make_llm(a.llm)
+    if a.stage_predicates:
+        # Register the general agent under 'impact' so stage_action_mask activates the IMPACT mask
+        # (route_and_mask falls back to 'general' — no mask — when the specialist key is missing)
+        for key in ('impact',):
+            if key not in agents:
+                agents[key] = agents['general']
     if a.select == 'maxq':
         if a.stage:
             raise SystemExit('--select maxq cannot be combined with --stage')
         stage = max_q_stage_provider(StageSpecialists(agents))
     else:
-        stage = a.stage or router_stage_provider(StageRouter(), runtime.steps)
+        if a.stage_predicates and a.stage:
+            raise SystemExit('--stage-predicates cannot be combined with --stage')
+        predicates = session_predicates() if a.stage_predicates else None
+        stage = a.stage or router_stage_provider(StageRouter(predicates=predicates), runtime.steps)
     goal = GOAL_TEXT if a.llm_goal else None
     summary = evaluate(lambda: build_rl_chooser(agents, stage, theta, delta, llm_local=llm, llm_only=a.llm_only,
                                                 prompt_goal=goal),
                        seeds, runtime, a.output_dir,
                        extra={'theta': theta, 'delta': delta, 'llm_only': a.llm_only, 'select': a.select,
-                              'llm_goal': a.llm_goal})
+                              'llm_goal': a.llm_goal, 'stage_predicates': a.stage_predicates})
     print('EVAL SUMMARY', summary, flush=True)
     return 0
 

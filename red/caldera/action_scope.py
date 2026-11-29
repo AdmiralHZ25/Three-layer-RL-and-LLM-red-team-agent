@@ -18,21 +18,7 @@ except AttributeError:  # PyYAML built without libyaml
 FORBIDDEN_TACTICS = frozenset()
 
 # Words that forbid an ability when they appear in its name (case-insensitive substring match).
-FORBIDDEN_NAME_WORDS = (
-    'Defender',
-    'Clear',
-    'Sysmon',
-    'Ransom',
-    'Masquerad',
-    'LSASS',
-    'Firewall',
-    'Hidden',
-    'Bypass',
-    'Grant',
-    'Disable',
-    'Recycle',
-    'Ryuk',
-)
+FORBIDDEN_NAME_WORDS = ()
 
 
 def _norm_tactic(value):

@@ -10,7 +10,7 @@ The run stops, and the reason is written to summary.json, when:
   - the chooser gives no valid choice; fail closed, nothing is sent (stop = no_valid_choice),
   - the scope refuses a link; nothing is sent (stop = scope: ...),
   - a link waits for a person on the Caldera server (untrusted or high_viz); stop = link status X,
-  - max_failures links in a row did not succeed (stop = N link gagal berturut-turut ...),
+  - max_failures links in a row did not succeed (stop = N links failed in a row ...),
   - stages are given and no candidate is in an open stage (stop = stage_blocked), see stages.py.
 
 A link that fails does not stop the run by itself. Its output is still read and its facts are kept, but the goal is
@@ -141,7 +141,7 @@ def run_operation(client, scope, chooser, mode, stage, run_dir, log=print, memor
                 consecutive += 1
                 summary['failures'] += 1
                 if consecutive >= max_failures:
-                    summary['stop'] = f'{max_failures} link gagal berturut-turut (status terakhir {status})'
+                    summary['stop'] = f'{max_failures} links failed in a row (last status {status})'
                     break
                 continue
             consecutive = 0

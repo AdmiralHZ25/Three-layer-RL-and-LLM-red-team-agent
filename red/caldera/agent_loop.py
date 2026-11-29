@@ -20,8 +20,8 @@ Stop reasons (summary.json, key 'stop'):
   planner_no_valid_choice  the LLM gave no valid answer; nothing is sent
   scope: ...               a link is outside the lab host or outside the offered list; nothing in that step is sent
   link status X            a link waits for a person on the Caldera server (untrusted, high_viz)
-  N batch gagal berturut-turut   N steps in a row had no successful link
-  N langkah ditolak Acceptance Gate berturut-turut   RL+LLM mode: N LLM actions in a row were refused (nothing sent)
+  N batches failed in a row   N steps in a row had no successful link
+  N steps rejected by Acceptance Gate in a row   RL+LLM mode: N LLM actions in a row were refused (nothing sent)
   objective_unverified     the planner claimed the objective, but the check step did not show it; the run stops
 
 An ability is never offered to the planner when:
@@ -101,7 +101,7 @@ def _ask_choice(llm, prompt, count, max_n=BATCH_MAX):
 
 
 def _refusal(what, error, reply):
-    why = error or ('jawaban tidak sesuai format' if reply else 'tidak ada jawaban')
+    why = error or ('reply format invalid' if reply else 'no reply')
     return f'planner_no_valid_choice ({what}: {why})'
 
 
@@ -184,11 +184,11 @@ def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_
         # One step is rarely enough for a whole objective. Ask once more; the second answer is used either way.
         kind, plan, plan_reply, plan_err = _ask_plan(llm, build_plan_prompt(objective))
     if kind != 'plan':
-        summary['stop'] = _refusal('rencana', plan_err, plan_reply)
+        summary['stop'] = _refusal('plan', plan_err, plan_reply)
         _finish(run_dir, summary)
         return summary
     summary['plan'] = plan
-    log('rencana:\n' + '\n'.join(f'  {i}. {step}' for i, step in enumerate(plan, 1)))
+    log('plan:\n' + '\n'.join(f'  {i}. {step}' for i, step in enumerate(plan, 1)))
     with client.operation('red-agentic') as op_id, (run_dir / 'steps.jsonl').open('x', encoding='utf-8') as steps:
         summary['operation_id'] = op_id
         for step in range(1, max_steps + 1):
@@ -235,7 +235,7 @@ def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_
             if kind == 'stop':
                 # The planner decided by itself that the objective is done or cannot be reached. Its reason is kept.
                 summary['stop'] = f'planner_stopped: {value}'
-                _log(steps, step, None, {'planner': 'aksi', 'reply': reply[:300], 'rl_info': rl_step_info},
+                _log(steps, step, None, {'planner': 'action', 'reply': reply[:300], 'rl_info': rl_step_info},
                      'not sent')
                 break
 
@@ -254,17 +254,17 @@ def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_
             if not batch and rl_chooser is not None:
                 # RL+LLM mode: no acceptable action this step, so nothing is sent. Too many in a row stop the run.
                 summary['llm_rejected'] += 1
-                _log(steps, step, None, {'planner': 'aksi', 'reply': reply[:300], 'rl_info': rl_step_info,
+                _log(steps, step, None, {'planner': 'action', 'reply': reply[:300], 'rl_info': rl_step_info,
                                          'error': err, 'acceptance': verdict}, 'not sent')
                 consecutive += 1
                 if consecutive >= max_failures:
-                    summary['stop'] = f'{max_failures} langkah ditolak Acceptance Gate berturut-turut'
+                    summary['stop'] = f'{max_failures} steps rejected by Acceptance Gate in a row'
                     break
                 continue
 
             if not batch:
-                summary['stop'] = _refusal('aksi', err, reply)
-                _log(steps, step, None, {'planner': 'aksi', 'reply': reply[:300], 'rl_info': rl_step_info,
+                summary['stop'] = _refusal('action', err, reply)
+                _log(steps, step, None, {'planner': 'action', 'reply': reply[:300], 'rl_info': rl_step_info,
                                          'error': err}, 'not sent')
                 break
             ids = frozenset(candidate.ability_id for candidate in links)
@@ -347,7 +347,7 @@ def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_
             if not succeeded:
                 consecutive += 1
                 if consecutive >= max_failures:
-                    summary['stop'] = f'{max_failures} batch gagal berturut-turut (status terakhir {statuses[-1]})'
+                    summary['stop'] = f'{max_failures} batches failed in a row (last status {statuses[-1]})'
                     break
                 continue
             consecutive = 0

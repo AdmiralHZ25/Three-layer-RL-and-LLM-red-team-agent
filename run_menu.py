@@ -28,25 +28,25 @@ QUICK_SEEDS = '30000-30009'   # quick validation subset; kept out of the menu te
 MENU = """
 ==================================================
   RED AGENT
-  Ketik satu huruf, lalu Enter.
+  Type one letter, then Enter.
 ==================================================
 
-  SIMULASI  (di simulator, tidak menyentuh VM)
-    a  RL saja
-    b  RL + LLM lokal
-    c  LLM saja
-    x  Run kustom
+  SIMULATION  (simulator only, no VM contact)
+    a  RL only
+    b  RL + local LLM
+    c  LLM only
+    x  Custom run
 
-  EMULASI CALDERA  (VM lab saja, server Caldera harus jalan)
-    g  Serang otomatis: agen RED memilih aksi sendiri
-    h  Fine-tune RL dari pengalaman Caldera yang sudah direkam
+  CALDERA EMULATION  (lab VM only, Caldera server must be running)
+    g  Autonomous attack: RED agent picks each action itself
+    h  Fine-tune RL from recorded Caldera experience
 
-  CEK
-    k  Cek server dan daftar agent (hanya baca)
-    r  Ringkasan hasil
-    s  Cek instalasi
-    o  Cek Ollama (LLM lokal)
-    q  Keluar
+  CHECK
+    k  Check server and list agents (read-only)
+    r  Results summary
+    s  Check installation
+    o  Check Ollama (local LLM)
+    q  Quit
 """
 
 NOT_READY = {
@@ -249,44 +249,44 @@ def caldera_check():
 
 def _choose_agent(client):
     """Step 1: list the agents on the server and let the operator pick one. Returns the agent or None."""
-    print('\nLangkah 1 dari 4: pilih agent.')
+    print('\nStep 1: select an agent.')
     agents = client.list_agents()
     if not agents:
-        print('Server belum punya agent. Pasang agent di VM dulu (perintah deploy dari GUI Caldera).')
+        print('No agents on the server. Deploy an agent on the VM first (use the deploy command in the Caldera GUI).')
         return None
     for i, a in enumerate(agents, 1):
         print(f"  {i:>2}. {a.get('host')}   platform={a.get('platform')}   status={a.get('status')}   "
               f"trusted={a.get('trusted')}   privilege={a.get('privilege')}")
-    text = input('Nomor agent (Enter = batal): ').strip()
+    text = input('Agent number (Enter = cancel): ').strip()
     if not text:
         return None
     if not (text.isdigit() and 1 <= int(text) <= len(agents)):
-        print('Nomor tidak ada di daftar.')
+        print('Number not in the list.')
         return None
     agent = agents[int(text) - 1]
     if not agent.get('paw'):
-        print('Agent ini tidak punya paw. Pilih agent lain.')
+        print('This agent has no paw. Choose a different agent.')
         return None
     if agent.get('status') != 'alive':
-        print('Peringatan: agent ini belum alive. Operasi akan menunggu sampai agent hidup.')
+        print('Warning: this agent is not alive. The operation will wait until the agent is live.')
     return agent
 
 
 def _ask_objective():
     """Ask for the objective in words. Enter = cancel. Returns the text or None."""
-    print('\nTujuan operasi, dalam bahasa biasa.')
-    print('Contoh: Temukan domain controller dan satu user yang bisa dipakai di jaringan lab.')
-    text = input('Tujuan (Enter = batal): ').strip()
+    print('\nMission objective in plain language.')
+    print('Example: Find the domain controller and one user account usable in the lab network.')
+    text = input('Objective (Enter = cancel): ').strip()
     return text or None
 
 
 def _load_rl_chooser():
     """Load the RL agent and return an RlChooser, or None if unavailable."""
     if not GENERAL_CKPT.exists():
-        print(f'Checkpoint tidak ditemukan: {GENERAL_CKPT.relative_to(ROOT)}. Pakai mode LLM saja.')
+        print(f'Checkpoint not found: {GENERAL_CKPT.relative_to(ROOT)}. Falling back to LLM-only mode.')
         return None
     if not GATE_LOCK.exists():
-        print(f'Gate lock tidak ditemukan: {GATE_LOCK.relative_to(ROOT)}. Pakai mode LLM saja.')
+        print(f'Gate lock not found: {GATE_LOCK.relative_to(ROOT)}. Falling back to LLM-only mode.')
         return None
     try:
         from red.agents.rl import MultiHeadDDQNAgent
@@ -294,11 +294,10 @@ def _load_rl_chooser():
         agent = MultiHeadDDQNAgent.load(GENERAL_CKPT)
         agent.online.eval()
         theta, delta = read_gate_lock(GATE_LOCK)
-        # ASCII only: a non-UTF-8 stdout raised here and silently disabled RL mode.
-        print(f'RL agent dimuat dari {GENERAL_CKPT.name}. Gate: tau>={theta}, sigma<={delta}.')
+        print(f'RL agent loaded from {GENERAL_CKPT.name}. Gate: tau>={theta}, sigma<={delta}.')
         return RlChooser(agent, theta, delta)
     except Exception as exc:
-        print(f'RL agent gagal dimuat: {exc}. Pakai mode LLM saja.')
+        print(f'RL agent failed to load: {exc}. Falling back to LLM-only mode.')
         return None
 
 
@@ -312,24 +311,24 @@ def caldera_run():
     from red.caldera.run_plan import check_run_settings
     from red.caldera.scope import ScopeViolation
     from red.llm import make_llm
-    print('\n=== OPERASI AGENTIK: agen RED memilih aksi sendiri ===')
-    print('Server Caldera harus sudah jalan.')
+    print('\n=== AUTONOMOUS OPERATION: RED agent picks each action ===')
+    print('Caldera server must be running.')
     if not C.CALDERA_URL or not C.CALDERA_API_KEY:
-        print('Set dulu CALDERA_URL dan CALDERA_API_KEY di terminal ini. Tidak ada yang dihubungi.')
+        print('Set CALDERA_URL and CALDERA_API_KEY first in this terminal. Nothing contacted.')
         return
     try:
         check_run_settings(C.CALDERA_RUN_MAX_STEPS, C.CALDERA_RUN_MAX_SECONDS, C.CALDERA_MAX_CONSECUTIVE_FAILURES)
     except ValueError as exc:
-        print(f'Batas di config tidak sah: {exc}. Tidak ada yang dihubungi.')
+        print(f'Config limits are invalid: {exc}. Nothing contacted.')
         return
     if not check_ollama():
-        print('Dibatalkan: Ollama atau model belum siap. Cek dengan pilihan o.')
+        print('Cancelled: Ollama or the model is not ready. Check with option o.')
         return
 
-    print('\nMode pemilihan aksi:')
-    print('  1. LLM saja  — Ollama merencanakan dan memilih setiap langkah')
-    print('  2. RL + LLM  — RL memilih satu aksi bila yakin (gate lulus); bila tidak, LLM memilih satu aksi '
-          'yang harus disetujui separuh kepala RL')
+    print('\nAction selection mode:')
+    print('  1. LLM only  — Ollama plans and picks every step')
+    print('  2. RL + LLM  — RL picks one action when confident (gate passes); otherwise the LLM picks '
+          'one action that must be approved by at least half of the RL heads')
     mode_input = input('Mode (Enter = 1): ').strip() or '1'
     use_rl = mode_input == '2'
     rl_chooser = _load_rl_chooser() if use_rl else None
@@ -340,26 +339,27 @@ def caldera_run():
     try:
         agent = _choose_agent(client)
         if agent is None:
-            print('Dibatalkan. Tidak ada yang dikirim.')
+            print('Cancelled. Nothing sent.')
             return
         objective = _ask_objective()
         if objective is None:
-            print('Dibatalkan. Tidak ada yang dikirim.')
+            print('Cancelled. Nothing sent.')
             return
         run_root = ROOT / 'runs' / 'caldera'
-        mode_label = 'RL + LLM (gate: RL memilih dulu bila yakin)' if use_rl else f'LLM saja ({C.LLM_MODEL})'
-        print('\nRingkasan')
+        mode_label = 'RL + LLM (gate: RL picks first when confident)' if use_rl else f'LLM only ({C.LLM_MODEL})'
+        print('\nSummary')
         print(f"  agent     : {agent['host']}   (paw {agent['paw']})")
-        print(f'  tujuan    : {objective}')
+        print(f'  objective : {objective}')
         print(f'  mode      : {mode_label}')
-        print(f"  batas     : {C.CALDERA_RUN_MAX_STEPS} langkah, {int(C.CALDERA_RUN_MAX_SECONDS)} detik, "
-              f'berhenti setelah {C.CALDERA_MAX_CONSECUTIVE_FAILURES} gagal berturut-turut   (dari config)')
-        blocked_tactics = ', '.join(sorted(FORBIDDEN_TACTICS)) or 'tidak ada'
-        print(f"  blokir    : taktik {blocked_tactics}; nama yang memuat {', '.join(FORBIDDEN_NAME_WORDS)}")
-        print(f"  berhenti  : buat file {run_root / 'STOP'}")
-        print('Agen memilih dan mengirim sendiri. Tidak ada konfirmasi per langkah.')
-        if input('Ketik 1 untuk jalankan, Enter untuk batal: ').strip() != '1':
-            print('Dibatalkan. Tidak ada yang dikirim.')
+        print(f"  limits    : {C.CALDERA_RUN_MAX_STEPS} steps, {int(C.CALDERA_RUN_MAX_SECONDS)} seconds, "
+              f'stop after {C.CALDERA_MAX_CONSECUTIVE_FAILURES} consecutive failures   (from config)')
+        blocked_tactics = ', '.join(sorted(FORBIDDEN_TACTICS)) or 'none'
+        blocked_words = ', '.join(FORBIDDEN_NAME_WORDS) or 'none'
+        print(f"  scope     : blocked tactics: {blocked_tactics}; blocked name words: {blocked_words}")
+        print(f"  stop file : create file {run_root / 'STOP'}")
+        print('The agent picks and sends actions itself. No per-step confirmation.')
+        if input('Type 1 to run, Enter to cancel: ').strip() != '1':
+            print('Cancelled. Nothing sent.')
             return
         # Used only for this run: the check in client.check_paw reads these settings.
         C.CALDERA_PAW = agent['paw']
@@ -369,7 +369,7 @@ def caldera_run():
         run_dir = run_root / datetime.now().strftime('%Y%m%d-%H%M%S')
 
         # Optionally record experiences for later RL fine-tuning (menu h).
-        record_exp = input('Rekam pengalaman untuk fine-tuning RL? (y/Enter = ya, n = tidak): ').strip().lower()
+        record_exp = input('Record experience for RL fine-tuning? (y/Enter = yes, n = no): ').strip().lower()
         experience_recorder = None
         if record_exp != 'n':
             from red.caldera.experience import CalderaExperienceRecorder
@@ -377,9 +377,9 @@ def caldera_run():
                 max_steps=C.CALDERA_RUN_MAX_STEPS,
                 heads=5,
             )
-            print('Pengalaman akan direkam ke experience.npz di folder run.')
+            print('Experience will be recorded to experience.npz in the run folder.')
 
-        print('\nMulai. Setiap langkah dicetak di bawah.')
+        print('\nStarting. Each step is printed below.')
         summary = run_agentic(client, llm, objective, C.CALDERA_PAW, C.CALDERA_LAB_HOSTS, run_dir,
                               stop_file=run_root / 'STOP', max_steps=C.CALDERA_RUN_MAX_STEPS,
                               max_seconds=C.CALDERA_RUN_MAX_SECONDS,
@@ -390,26 +390,26 @@ def caldera_run():
         if experience_recorder is not None and experience_recorder.transitions:
             exp_path = run_dir / 'experience.npz'
             experience_recorder.save(exp_path)
-            print(f'Pengalaman disimpan: {len(experience_recorder.transitions)} transisi → {exp_path}')
+            print(f'Experience saved: {len(experience_recorder.transitions)} transitions → {exp_path}')
             if use_rl and summary['llm_actions'] > 0:
                 from red.caldera.retrain import retrain_after_run
-                candidate = retrain_after_run(run_root, GENERAL_CKPT, run_dir / 'general_setelah_run.pt')
-                print('Retraining otomatis (langkah 10): ' + (
-                    f'kandidat disimpan ke {candidate}' if candidate else 'belum cukup transisi, tidak ada yang disimpan'))
+                candidate = retrain_after_run(run_root, GENERAL_CKPT, run_dir / 'general_after_run.pt')
+                print('Automatic retraining (step 10): ' + (
+                    f'candidate saved to {candidate}' if candidate else 'not enough transitions, nothing saved'))
         elif experience_recorder is not None:
-            print('Tidak ada transisi yang direkam (teknik tidak terpetakan ke CAGE-4).')
+            print('No transitions recorded (techniques not mapped to CAGE-4).')
 
         if summary['objective_reached']:
-            print(f"\nSelesai. Tujuan tercapai. Bukti dari output: {summary['evidence']}")
+            print(f"\nDone. Objective achieved. Evidence from output: {summary['evidence']}")
         else:
-            print(f"\nSelesai. Tujuan belum tercapai. Langkah terkirim: {summary['steps_sent']}. "
-                  f"Alasan berhenti: {summary['stop']}.")
+            print(f"\nDone. Objective not achieved. Steps sent: {summary['steps_sent']}. "
+                  f"Stop reason: {summary['stop']}.")
         print(f'Log: {run_dir}')
-        print('Operasi di Caldera sudah ditutup. Caldera bisa menjalankan cleanup untuk aksi yang sudah dijalankan.')
+        print('Operation closed on Caldera. Caldera can run cleanup for actions already executed.')
     except (CalderaError, ScopeViolation, ValueError) as exc:
-        print(f'Berhenti: {exc}')
+        print(f'Stopped: {exc}')
     except KeyboardInterrupt:
-        print('\nDihentikan.')
+        print('\nInterrupted.')
 
 
 def caldera_retrain():
@@ -423,16 +423,16 @@ def caldera_retrain():
     run_root = ROOT / 'runs' / 'caldera'
     exp_files = sorted(run_root.glob('*/experience.npz'))
     if not exp_files:
-        print('Tidak ada file experience.npz di runs/caldera/*/. Jalankan satu operasi agentik (g) dulu.')
+        print('No experience.npz files in runs/caldera/*/. Run one autonomous operation (g) first.')
         return
 
-    print(f'Ditemukan {len(exp_files)} file pengalaman:')
+    print(f'Found {len(exp_files)} experience file(s):')
     for p in exp_files:
         print(f'  {p.relative_to(ROOT)}')
 
     if not GENERAL_CKPT.exists():
-        print(f'Checkpoint tidak ditemukan: {GENERAL_CKPT.relative_to(ROOT)}.')
-        print('Latih dulu agen RL di simulasi (jalankan red.train atau pipeline CAGE-4).')
+        print(f'Checkpoint not found: {GENERAL_CKPT.relative_to(ROOT)}.')
+        print('Train the RL agent in simulation first (run red.train or the CAGE-4 pipeline).')
         return
 
     # Build a new versioned checkpoint name.
@@ -440,27 +440,27 @@ def caldera_retrain():
     next_ver = len(existing) + 1
     out_path = CKPT_DIR / f'general_seed42_ft{next_ver}.pt'
 
-    steps_text = input(f'Berapa langkah gradien? (Enter = 500): ').strip()
+    steps_text = input('How many gradient steps? (Enter = 500): ').strip()
     n_steps = int(steps_text) if steps_text.isdigit() and int(steps_text) > 0 else 500
 
-    print(f'\nCheckpoint sumber : {GENERAL_CKPT.name}')
-    print(f'Checkpoint output : {out_path.name}')
-    print(f'Langkah gradien   : {n_steps}')
-    if input('Jalankan fine-tuning? (1 = ya, Enter = batal): ').strip() != '1':
-        print('Dibatalkan.')
+    print(f'\nSource checkpoint : {GENERAL_CKPT.name}')
+    print(f'Output checkpoint : {out_path.name}')
+    print(f'Gradient steps    : {n_steps}')
+    if input('Run fine-tuning? (1 = yes, Enter = cancel): ').strip() != '1':
+        print('Cancelled.')
         return
 
     try:
         saved = retrain_from_checkpoint(GENERAL_CKPT, exp_files, out_path, n_steps=n_steps)
         if saved is None:
-            print('Tidak ada yang disimpan: pengalaman belum cukup untuk satu langkah gradien (lihat pesan di atas).')
+            print('Nothing saved: not enough experience for one gradient step (see messages above).')
             return
-        print(f'\nCheckpoint baru: {out_path}')
-        print('Untuk menggunakannya di menu g, ganti GENERAL_CKPT di run_menu.py.')
+        print(f'\nNew checkpoint: {out_path}')
+        print('To use it in menu g, update GENERAL_CKPT in run_menu.py.')
     except FileExistsError:
-        print(f'File sudah ada: {out_path}. Hapus dulu atau gunakan nama lain.')
+        print(f'File already exists: {out_path}. Delete it first or use a different name.')
     except Exception as exc:
-        print(f'Fine-tuning gagal: {type(exc).__name__}: {exc}')
+        print(f'Fine-tuning failed: {type(exc).__name__}: {exc}')
 
 
 def main():
