@@ -150,7 +150,7 @@ def _finish(run_dir, summary):
 
 
 def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_steps, max_seconds=None,
-                max_failures=3, rl_chooser=None, experience_recorder=None, log=print):
+                max_failures=3, rl_chooser=None, experience_recorder=None, log=print, llm_api=None):
     objective = (objective or '').strip()
     if not objective:
         raise ValueError('the objective is empty')
@@ -166,10 +166,13 @@ def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_
     run_dir = Path(run_dir)
     run_dir.mkdir(parents=True, exist_ok=False)
     memory = RunMemory()
-    mode = 'rl+llm' if rl_chooser is not None else 'llm'
+    if rl_chooser is not None:
+        mode = 'rl+llm+api' if llm_api is not None else 'rl+llm'
+    else:
+        mode = 'llm+api' if llm_api is not None else 'llm'
     summary = {'objective': objective, 'planner': getattr(llm, 'model', ''), 'mode': mode, 'paw': paw,
                'max_steps': max_steps, 'steps_sent': 0, 'batches': 0, 'failures': 0,
-               'rl_actions': 0, 'llm_actions': 0, 'llm_rejected': 0,
+               'rl_actions': 0, 'llm_actions': 0, 'llm_rejected': 0, 'api_llm_actions': 0, 'api_llm_rejected': 0,
                'objective_reached': False, 'evidence': None,
                'stop': None, 'started': datetime.now().isoformat(timespec='seconds'), 'blocked': [], 'plan': [],
                'unverified_claims': 0, 'required': list(required_phrases(objective))}
@@ -240,6 +243,7 @@ def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_
                 break
 
             verdict = None
+            api_verdict = None
             if rl_pick is not None:
                 batch, source = [rl_pick], 'RL'
             else:
@@ -251,9 +255,26 @@ def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_
                     if not verdict['accepted']:
                         batch = []
 
+            # Layer 3 (API LLM): try if on-prem LLM was rejected by Acceptance Gate.
+            if not batch and rl_chooser is not None and llm_api is not None:
+                api_kind, api_value, api_reply, api_err = _ask_choice(
+                    llm_api,
+                    build_choice_prompt(objective, short, notes, history, plan, verify=verifying, batch_max=1),
+                    len(short), max_n=1,
+                )
+                if api_kind == 'indices' and api_value:
+                    api_verdict = rl_chooser.vote(short, api_value[0], tick=step, horizon=max_steps)
+                    if api_verdict['accepted']:
+                        batch = [short[api_value[0]]]
+                        source = 'api_llm'
+                        verdict = api_verdict
+                        reply = api_reply
+
             if not batch and rl_chooser is not None:
-                # RL+LLM mode: no acceptable action this step, so nothing is sent. Too many in a row stop the run.
+                # RL+LLM mode: no acceptable action this step (on-prem and API LLM both rejected or absent).
                 summary['llm_rejected'] += 1
+                if api_verdict is not None:
+                    summary['api_llm_rejected'] += 1
                 _log(steps, step, None, {'planner': 'action', 'reply': reply[:300], 'rl_info': rl_step_info,
                                          'error': err, 'acceptance': verdict}, 'not sent')
                 consecutive += 1
@@ -279,7 +300,7 @@ def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_
                     _log(steps, step, link, {'batch_size': len(batch), 'reply': reply[:300]}, 'not sent')
                 break
             choice_base = {'batch_size': len(batch), 'reply': reply[:300], 'rl_info': rl_step_info,
-                           'source': source, 'acceptance': verdict}
+                           'source': source, 'acceptance': verdict, 'api_acceptance': api_verdict}
             # One open experience record per link, closed below once its outcome is known.
             if experience_recorder is not None:
                 experience_recorder.record_batch(batch, tick=step)
@@ -287,7 +308,12 @@ def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_
             statuses = [client.wait(op_id, link_id) for link_id in link_ids]
             summary['steps_sent'] += len(batch)
             summary['batches'] += 1
-            summary['rl_actions' if source == 'RL' else 'llm_actions'] += len(batch)
+            if source == 'RL':
+                summary['rl_actions'] += len(batch)
+            elif source == 'api_llm':
+                summary['api_llm_actions'] += len(batch)
+            else:
+                summary['llm_actions'] += len(batch)
             raws = []
             outputs = []
             facts_gained = []

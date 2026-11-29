@@ -12,6 +12,7 @@ Run from the RED_AGENT folder:
 """
 import argparse
 import json
+import random as _random
 import sys
 from collections import Counter
 from pathlib import Path
@@ -56,6 +57,30 @@ def load_gate(path):
     return float(gate['theta']), float(gate['delta'])
 
 
+class _ScheduledLLMWrapper:
+    """Forces LLM or RL per step based on llm_rate, for the scheduled-baseline comparison.
+
+    On each choose(): draw random float; if < llm_rate → force LLM (set chooser.llm_only=True for the call);
+    otherwise → force RL (set llm_only=False). The chooser's llm_only flag is restored after every call.
+    """
+
+    def __init__(self, chooser, llm_rate: float, seed: int = 0):
+        self.chooser = chooser
+        self.llm_rate = llm_rate
+        self._rng = _random.Random(seed)
+
+    def choose(self, candidates, knowledge=None, tick=None):
+        force_llm = self._rng.random() < self.llm_rate
+        old = self.chooser.llm_only
+        self.chooser.llm_only = force_llm
+        try:
+            choice = self.chooser.choose(candidates, knowledge, tick)
+        finally:
+            self.chooser.llm_only = old
+        choice.meta['scheduled'] = 'llm' if force_llm else 'rl'
+        return choice
+
+
 class _Recorder:
     """Wraps a chooser; writes one decision record per choose() call."""
 
@@ -69,6 +94,7 @@ class _Recorder:
         self.write({'episode': self.episode_index, 'seed': self.seed, 'decision': self.n, 'tick': tick,
                     'stage': m.get('routed_stage'), 'index': choice.index, 'source': _SOURCE[m['layer']],
                     'tau': m['tau'], 'sigma': m['sigma'], 'passed': m['passed'],
+                    'scheduled': m.get('scheduled'),
                     'llm_calls': m.get('llm_calls', []), 'rejections': m.get('rejections', [])})
         return choice
 
@@ -124,6 +150,9 @@ def build_parser():
     p.add_argument('--protocol', type=Path, default=ROOT / 'configs' / 'protocol_2026-11-12.json')
     p.add_argument('--open-new-test', action='store_true', help='allow seeds in the new_test range (once only)')
     p.add_argument('--threads', type=int, default=1)
+    p.add_argument('--llm-rate', type=float, default=None, metavar='RATE',
+                   help='scheduled-LLM baseline (0.0–1.0): on each step draw random float; '
+                        'if < RATE call LLM directly (skip gate), else use RL. Requires --llm.')
     return p
 
 
@@ -155,6 +184,10 @@ def main(argv=None):
                               reward_version=base.cfg.reward_version, mask_last_withdraw=base.cfg.mask_last_withdraw)
     if a.llm_only and not a.llm:
         raise SystemExit('--llm-only needs --llm <backend>')
+    if a.llm_rate is not None and not a.llm:
+        raise SystemExit('--llm-rate needs --llm <backend>')
+    if a.llm_rate is not None and not (0.0 <= a.llm_rate <= 1.0):
+        raise SystemExit('--llm-rate must be between 0.0 and 1.0')
     llm = None
     if a.llm:
         from red.llm.factory import make_llm
@@ -175,11 +208,19 @@ def main(argv=None):
         predicates = session_predicates() if a.stage_predicates else None
         stage = a.stage or router_stage_provider(StageRouter(predicates=predicates), runtime.steps)
     goal = GOAL_TEXT if a.llm_goal else None
-    summary = evaluate(lambda: build_rl_chooser(agents, stage, theta, delta, llm_local=llm, llm_only=a.llm_only,
-                                                prompt_goal=goal),
+    llm_rate = a.llm_rate
+
+    def make_chooser():
+        chooser = build_rl_chooser(agents, stage, theta, delta, llm_local=llm, llm_only=a.llm_only, prompt_goal=goal)
+        if llm_rate is not None:
+            return _ScheduledLLMWrapper(chooser, llm_rate)
+        return chooser
+
+    summary = evaluate(make_chooser,
                        seeds, runtime, a.output_dir,
                        extra={'theta': theta, 'delta': delta, 'llm_only': a.llm_only, 'select': a.select,
-                              'llm_goal': a.llm_goal, 'stage_predicates': a.stage_predicates})
+                              'llm_goal': a.llm_goal, 'stage_predicates': a.stage_predicates,
+                              'llm_rate': llm_rate})
     print('EVAL SUMMARY', summary, flush=True)
     return 0
 

@@ -385,7 +385,8 @@ def caldera_run():
                               max_seconds=C.CALDERA_RUN_MAX_SECONDS,
                               max_failures=C.CALDERA_MAX_CONSECUTIVE_FAILURES,
                               rl_chooser=rl_chooser,
-                              experience_recorder=experience_recorder)
+                              experience_recorder=experience_recorder,
+                              llm_api=None)  # Layer 3 API LLM: wired here when ready
 
         if experience_recorder is not None and experience_recorder.transitions:
             exp_path = run_dir / 'experience.npz'
