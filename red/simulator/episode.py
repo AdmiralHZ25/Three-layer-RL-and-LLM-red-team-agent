@@ -128,6 +128,10 @@ def episode(seed, cfg, net, eps, learner, blue, scale, policy, emit, chooser=Non
         if success:
             successes['successful_' + name] += 1
         now = snapshot(env)
+        if transition_router is not None and hasattr(transition_router, 'update_state'):
+            transition_router.update_state(now)
+        if chooser is not None and hasattr(chooser, 'update_state'):
+            chooser.update_state(now)
         impact = confirmed_impact(action, success, previous, now)
         if impact and first_impact is None:
             first_impact = ticks

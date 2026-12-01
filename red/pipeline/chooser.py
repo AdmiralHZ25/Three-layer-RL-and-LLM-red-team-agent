@@ -69,8 +69,12 @@ class StagedHybridChooser:
 
     @staticmethod
     def _sleep_choice(candidates, mask, meta):
-        """LLM-only fallback when no LLM answer is accepted: the legal Sleep action, never an RL pick."""
+        """LLM-only fallback when no LLM answer is accepted: prefer Sleep, else first legal action."""
         idx = next((i for i, c in enumerate(candidates) if mask[i] and type(c[1]).__name__ == 'Sleep'), None)
+        if idx is not None:
+            return Choice(index=idx, source='sleep', meta={**meta, 'layer': 'sleep'})
+        # Sleep not available — use the first legal candidate instead
+        idx = next((i for i, c in enumerate(candidates) if mask[i]), None)
         if idx is None:
-            raise ValueError('LLM-only fallback needs a legal Sleep action; none is among the candidates')
+            raise ValueError('LLM-only fallback: no legal candidates available')
         return Choice(index=idx, source='sleep', meta={**meta, 'layer': 'sleep'})

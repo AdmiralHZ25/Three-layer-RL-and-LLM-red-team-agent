@@ -6,7 +6,7 @@ fallback) instead of the demo chooser. So the agent shell (R2–R4) now drives t
 actual RL instead of a placeholder.
 
 Candidate contract (from `env.cage4_v3.candidates`): each candidate is
-`(agent, action, feature_22dim, target)`. The chooser reads `c[2]` for the RL Q-matrix
+`(agent, action, feature_20dim, target)`. The chooser reads `c[2]` for the RL Q-matrix
 and `type(c[1]).__name__` for the per-stage mask.
 
 The wiring (`build_rl_chooser`/`build_rl_worker`) needs only numpy. Building a *trained*

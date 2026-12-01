@@ -69,16 +69,17 @@ def _select_index(scores, epsilon, rng, legal_mask=None):
 class MultiHeadDDQNAgent:
     def __init__(self, cfg: MultiHeadConfig):
         self.cfg = cfg.validate()
+        self.feature_dim = cfg.input_dim if cfg.input_dim is not None else FEATURE_DIM
         with torch.random.fork_rng():
             torch.manual_seed(cfg.seed)
-            self.online = MultiHeadQNet(FEATURE_DIM, tuple(cfg.hidden_sizes), cfg.heads)
-            self.target = MultiHeadQNet(FEATURE_DIM, tuple(cfg.hidden_sizes), cfg.heads)
+            self.online = MultiHeadQNet(self.feature_dim, tuple(cfg.hidden_sizes), cfg.heads)
+            self.target = MultiHeadQNet(self.feature_dim, tuple(cfg.hidden_sizes), cfg.heads)
         self.target.load_state_dict(self.online.state_dict())
         for p in self.target.parameters():
             p.requires_grad_(False)
         self.optimizer = torch.optim.Adam(self.online.parameters(), lr=cfg.lr)
         self.replay = make_replay(cfg)
-        self.nstep = NStepAccumulator(cfg.n_step, cfg.gamma) if cfg.n_step > 1 else None
+        self.nstep = NStepAccumulator(cfg.n_step, cfg.gamma, feature_dim=self.feature_dim) if cfg.n_step > 1 else None
         self.progress = 0.0                           # training progress in [0, 1] (PER beta annealing)
         self.rng = random.Random(cfg.seed + 1)        # epsilon exploration (default for act)
         self.mask_rng = random.Random(cfg.seed + 2)   # bootstrap masks only; global streams untouched
@@ -91,7 +92,7 @@ class MultiHeadDDQNAgent:
     @torch.no_grad()
     def q_matrix(self, features):
         """[N candidates, K heads] online Q-values (input to the Confidence Gate)."""
-        x = torch.as_tensor(np.asarray(features, dtype=np.float32)).reshape(-1, FEATURE_DIM)
+        x = torch.as_tensor(np.asarray(features, dtype=np.float32)).reshape(-1, self.feature_dim)
         return self.online(x)
 
     def act(self, features, epsilon=0.0, rng=None, legal_mask=None):
@@ -191,7 +192,7 @@ class MultiHeadDDQNAgent:
                    'state_dict': self.online.state_dict(),
                    'target_state_dict': self.target.state_dict(),
                    'optimizer': self.optimizer.state_dict(),
-                   'feature_dim': FEATURE_DIM, 'heads': self.cfg.heads,
+                   'feature_dim': self.feature_dim, 'heads': self.cfg.heads,
                    'config_json': json.dumps(self.cfg.to_dict()),
                    'updates': self.updates, 'decisions': self.decisions,
                    'target_syncs': self.target_syncs,
@@ -210,9 +211,15 @@ class MultiHeadDDQNAgent:
         ck = torch.load(Path(path), map_location='cpu', weights_only=True)
         if ck.get('schema') != SCHEMA:
             raise ValueError(f"Not a {SCHEMA} checkpoint: {ck.get('schema')!r}")
-        if ck.get('feature_dim') != FEATURE_DIM:
-            raise ValueError('Checkpoint feature dimension differs from the current candidate features.')
-        cfg = cfg or MultiHeadConfig.from_dict(json.loads(ck['config_json']))
+        saved_dim = ck.get('feature_dim', FEATURE_DIM)
+        cfg_from_ck = MultiHeadConfig.from_dict(json.loads(ck['config_json']))
+        if cfg is None:
+            cfg = cfg_from_ck
+            if saved_dim != FEATURE_DIM and cfg.input_dim is None:
+                cfg = MultiHeadConfig(**{**cfg.to_dict(), 'input_dim': saved_dim})
+        elif (cfg.input_dim or FEATURE_DIM) != saved_dim:
+            raise ValueError(
+                f'Checkpoint feature_dim={saved_dim} differs from config input_dim={cfg.input_dim or FEATURE_DIM}.')
         agent = cls(cfg)
         agent.online.load_state_dict(ck['state_dict'])
         agent.target.load_state_dict(ck['target_state_dict'])

@@ -18,7 +18,8 @@ from .transition import Transition, coerce_py_rng_state, pack_transitions, unpac
 
 
 class PrioritizedReplayBuffer:
-    def __init__(self, capacity, seed, alpha=0.6, beta_start=0.4, beta_end=1.0, eps=1e-6):
+    def __init__(self, capacity, seed, alpha=0.6, beta_start=0.4, beta_end=1.0, eps=1e-6,
+                 feature_dim=None):
         if alpha < 0 or eps <= 0:
             raise ValueError('alpha >= 0 and eps > 0')
         self.capacity = int(capacity)
@@ -29,12 +30,13 @@ class PrioritizedReplayBuffer:
         self.size = 0
         self._next = 0
         self.max_priority = 1.0
+        self._feature_dim = feature_dim or FEATURE_DIM
 
     def __len__(self):
         return self.size
 
     def add(self, feature, reward, next_features, done, duration, mask):
-        nxt = np.asarray(next_features, dtype=np.float32).reshape(-1, FEATURE_DIM)
+        nxt = np.asarray(next_features, dtype=np.float32).reshape(-1, self._feature_dim)
         self.data[self._next] = Transition(np.asarray(feature, dtype=np.float32).copy(), float(reward),
                                            nxt.copy(), bool(done), int(duration),
                                            tuple(int(b) for b in mask))

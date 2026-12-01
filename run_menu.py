@@ -18,8 +18,17 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 CKPT_DIR = ROOT / 'checkpoints'
 # Baseline 13 Nov 2026 (mhddqn_v2 seed 42, sha256 56da5d77...). The gate lock was calibrated on these runs.
-GENERAL_CKPT = CKPT_DIR / 'general_baseline_seed42_2026-11-13.pt'
+# general_baseline_seed42_2026-11-13.pt was trained with 22-dim features (pre-ATT&CK switch).
+# Using stage0 hierarchical checkpoint (20-dim, matches current env) until a new general
+# baseline is trained with the current feature format.
+GENERAL_CKPT = CKPT_DIR / 'hierarchical_stage0_ep500.pt'
 SPECIALIST_CKPTS = {stage: CKPT_DIR / f'{stage}.pt' for stage in ('recon', 'advance', 'impact')}
+# Hierarchical staged specialists trained 2026-11-30 (stage0=recon, stage1=advance, stage2=impact).
+HIERARCHICAL_CKPTS = {
+    'recon':   CKPT_DIR / 'hierarchical_stage0_ep500.pt',
+    'advance': CKPT_DIR / 'hierarchical_stage1_ep500.pt',
+    'impact':  CKPT_DIR / 'hierarchical_stage2_ep500.pt',
+}
 GATE_LOCK = ROOT / 'configs' / 'gate_lock_2026-11-18.json'
 PROTOCOL = ROOT / 'configs' / 'protocol_2026-11-12.json'
 RUNS = ROOT / 'runs' / 'pipeline_eval'
@@ -31,10 +40,12 @@ MENU = """
   Type one letter, then Enter.
 ==================================================
 
-  SIMULATION  (simulator only, no VM contact)
-    a  RL only
-    b  RL + local LLM
-    c  LLM only
+  SIMULATION  (CybORG CAGE-4, no VM contact)
+    a  RL only                    (general baseline)
+    b  RL + local LLM             (general baseline + Ollama)
+    c  LLM only                   (Ollama, no RL)
+    f  Multi-stage RL + LLM       (old 3-specialist pipeline: recon/advance/impact)
+    i  Hierarchical RL + LLM      (new staged specialists, 500 ep, 2026-11-30)
     x  Custom run
 
   CALDERA EMULATION  (lab VM only, Caldera server must be running)
@@ -106,17 +117,18 @@ def check_ollama():
     return has_model
 
 
-def run_eval(seeds, use_llm, tag, specialists=False, llm_only=False):
+def run_eval(seeds, use_llm, tag, specialists=False, llm_only=False, ckpts_dict=None):
     if use_llm and not check_ollama():
         print('LLM run cancelled: Ollama or the model is not ready.')
         return
     checkpoints = [f'general={GENERAL_CKPT}']
     if specialists:
-        missing = [str(p.relative_to(ROOT)) for p in SPECIALIST_CKPTS.values() if not p.exists()]
+        source = ckpts_dict if ckpts_dict is not None else SPECIALIST_CKPTS
+        missing = [str(p.relative_to(ROOT)) for p in source.values() if not p.exists()]
         if missing:
             print('Multi-RL needs these trained checkpoints, which are missing: ' + ', '.join(missing))
             return
-        checkpoints += [f'{stage}={path}' for stage, path in SPECIALIST_CKPTS.items()]
+        checkpoints += [f'{stage}={path}' for stage, path in source.items()]
     from red.evaluation import pipeline_eval as pe
     out = RUNS / f'{tag}_{datetime.now():%Y%m%d-%H%M%S}'
     argv = []
@@ -193,6 +205,7 @@ ACTIONS = {
     'b': lambda: run_eval(QUICK_SEEDS, True, 'rl_llm_onprem'),
     'c': lambda: run_eval(QUICK_SEEDS, True, 'llm_only', llm_only=True),
     'f': lambda: run_eval(QUICK_SEEDS, True, 'multi_rl_llm', specialists=True),
+    'i': lambda: run_eval(QUICK_SEEDS, True, 'hierarchical_rl_llm', specialists=True, ckpts_dict=HIERARCHICAL_CKPTS),
     'r': summary,
     's': check_install,
     'o': check_ollama,

@@ -10,6 +10,7 @@ class MultiHeadConfig:
     heads: int = 5                      # K
     bootstrap_p: float = 0.5            # P(mask bit k = 1) per transition and head
     main_head: int = 0                  # head that chooses actions (and is the reference of the gate)
+    input_dim: Optional[int] = None     # feature dimension; None = use FEATURE_DIM (20). Set to 25 for goal-conditioned RL.
     gamma: float = 0.97                 # bootstrap uses gamma ** action_duration_ticks
     lr: float = 1e-3                    # Adam
     batch_size: int = 32

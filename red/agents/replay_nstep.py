@@ -20,12 +20,13 @@ from .transition import Transition, pack_transitions, unpack_transitions
 
 
 class NStepAccumulator:
-    def __init__(self, n, gamma):
+    def __init__(self, n, gamma, feature_dim=None):
         if int(n) < 1:
             raise ValueError('n >= 1')
         self.n = int(n)
         self.gamma = float(gamma)
         self._window = deque()
+        self._feature_dim = feature_dim or FEATURE_DIM
 
     def __len__(self):
         return len(self._window)
@@ -34,7 +35,7 @@ class NStepAccumulator:
         """Add one decision; returns the list of n-step Transitions that are ready (oldest first)."""
         self._window.append(Transition(
             np.asarray(feature, dtype=np.float32).copy(), float(reward),
-            np.asarray(next_features, dtype=np.float32).reshape(-1, FEATURE_DIM).copy(),
+            np.asarray(next_features, dtype=np.float32).reshape(-1, self._feature_dim).copy(),
             bool(done), int(duration), tuple(int(b) for b in mask)))
         out = []
         if done:

@@ -1,6 +1,6 @@
 """Turn a legal-candidate set into a numbered prompt for the LLM.
 
-The agent's candidates are 22-dim numeric features, which a language model cannot read, so the prompt is
+The agent's candidates are 20-dim numeric features, which a language model cannot read, so the prompt is
 built from each candidate's action class name and target. The model is asked to reply with one integer
 into this same list (the parser also accepts ``ACTION: <index>``). The model picks an index
 only: no free text, no commands. Any other output is a failure that falls through to the RL choice.

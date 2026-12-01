@@ -10,15 +10,16 @@ from .transition import Transition, coerce_py_rng_state, pack_transitions, unpac
 
 
 class ReplayBuffer:
-    def __init__(self, capacity, seed):
+    def __init__(self, capacity, seed, feature_dim=None):
         self.buffer = deque(maxlen=int(capacity))
         self.rng = random.Random(seed)
+        self._feature_dim = feature_dim or FEATURE_DIM
 
     def __len__(self):
         return len(self.buffer)
 
     def add(self, feature, reward, next_features, done, duration, mask):
-        nxt = np.asarray(next_features, dtype=np.float32).reshape(-1, FEATURE_DIM)
+        nxt = np.asarray(next_features, dtype=np.float32).reshape(-1, self._feature_dim)
         self.buffer.append(Transition(np.asarray(feature, dtype=np.float32).copy(), float(reward),
                                       nxt.copy(), bool(done), int(duration),
                                       tuple(int(b) for b in mask)))
