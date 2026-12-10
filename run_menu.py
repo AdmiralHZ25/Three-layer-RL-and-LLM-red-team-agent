@@ -17,11 +17,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 CKPT_DIR = ROOT / 'checkpoints'
-# Baseline 13 Nov 2026 (mhddqn_v2 seed 42, sha256 56da5d77...). The gate lock was calibrated on these runs.
-# general_baseline_seed42_2026-11-13.pt was trained with 22-dim features (pre-ATT&CK switch).
-# Using stage0 hierarchical checkpoint (20-dim, matches current env) until a new general
-# baseline is trained with the current feature format.
-GENERAL_CKPT = CKPT_DIR / 'hierarchical_stage0_ep500.pt'
+# general_v2_seed42_ep500.pt: trained with 20-dim features (current ATT&CK encoding).
+# Falls back to hierarchical_stage0_ep500.pt if the new checkpoint does not exist yet.
+GENERAL_CKPT = (CKPT_DIR / 'general_v2_seed42_ep500.pt'
+                if (CKPT_DIR / 'general_v2_seed42_ep500.pt').exists()
+                else CKPT_DIR / 'hierarchical_stage0_ep500.pt')
 SPECIALIST_CKPTS = {stage: CKPT_DIR / f'{stage}.pt' for stage in ('recon', 'advance', 'impact')}
 # Hierarchical staged specialists trained 2026-11-30 (stage0=recon, stage1=advance, stage2=impact).
 HIERARCHICAL_CKPTS = {
