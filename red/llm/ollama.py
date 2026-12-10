@@ -17,13 +17,14 @@ from .client import LLMClient, LLMResult
 
 class OllamaClient(LLMClient):
     def __init__(self, model='qwen3', base_url='http://127.0.0.1:11434', timeout=30.0,
-                 temperature=0.0, options=None, transport=None):
+                 temperature=0.0, options=None, transport=None, no_think=False):
         self.model = model
         self.base_url = base_url.rstrip('/')
         self.timeout = timeout
         self.temperature = temperature
         self.options = dict(options or {})
         self._transport = transport          # callable(url, body:dict, timeout) -> dict; default: urllib
+        self.no_think = no_think              # send think:false too (thinking models that aren't qwen3)
 
     def _http(self, url, body):
         if self._transport is not None:
@@ -45,7 +46,7 @@ class OllamaClient(LLMClient):
                 'options': {'temperature': self.temperature, 'num_predict': cap, 'num_ctx': 8192, **self.options}}
         # Disable thinking only for Qwen3 models: they enable chain-of-thought by default and
         # output a <think>…</think> block that breaks the integer-only acceptance gate.
-        if 'qwen3' in self.model.lower():
+        if self.no_think or 'qwen3' in self.model.lower():
             body['think'] = False
         t0 = time.perf_counter()
         try:

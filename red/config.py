@@ -15,6 +15,7 @@ LLM_BACKEND = os.environ.get('RED_LLM_BACKEND', 'auto')        # auto | ollama |
 LLM_ENDPOINT = os.environ.get('RED_LLM_ENDPOINT', '')
 LLM_MODEL = os.environ.get('RED_LLM_MODEL', 'qwen3-red')        # Ollama model name (Qwen3-14B, Q2_K)
 LLM_TIMEOUT = float(os.environ.get('RED_LLM_TIMEOUT', '180'))
+LLM_NO_THINK = os.environ.get('RED_LLM_NO_THINK', '').strip().lower() not in ('', '0', 'false', 'no')  # send think:false for non-qwen3 thinking models
 
 # Caldera (Phase 2, lab only). Empty allow-lists mean nothing may run on any target.
 CALDERA_URL = os.environ.get('CALDERA_URL', '').rstrip('/')

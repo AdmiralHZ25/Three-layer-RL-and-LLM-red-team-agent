@@ -22,7 +22,7 @@ def make_llm(backend=None, model=None, base_url=None, timeout=None):
         return FakeLLM(model=model)
     if backend in ('auto', 'ollama', 'endpoint'):
         url = (base_url or C.LLM_ENDPOINT or _DEFAULT_OLLAMA).split('/v1')[0].rstrip('/')
-        return OllamaClient(model=model, base_url=url, timeout=timeout)
+        return OllamaClient(model=model, base_url=url, timeout=timeout, no_think=C.LLM_NO_THINK)
     if backend == 'llama_cpp':
         raise NotImplementedError(
             "backend 'llama_cpp' belum disambungkan; pakai Ollama (RED_LLM_BACKEND=ollama, qwen3-red) "
