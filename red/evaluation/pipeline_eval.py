@@ -30,7 +30,7 @@ from red.router.stage_router import StageRouter
 
 ROOT = Path(__file__).resolve().parents[2]
 POLICY = 'pipeline'
-_SOURCE = {'rl': 'rl', 'llm': 'llm', 'api': 'llm', 'fallback': 'fallback', 'sleep': 'sleep'}
+_SOURCE = {'rl': 'rl', 'llm': 'llm', 'api': 'llm', 'fallback': 'fallback', 'sleep': 'sleep', 'lesson': 'lesson'}
 
 
 def parse_seeds(spec):
@@ -104,13 +104,14 @@ def evaluate(make_chooser, seeds, runtime, out_dir, log=print, extra=None):
     Writes decisions.jsonl, evaluation_metrics.csv, evaluation_summary.json. Returns the summary."""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=False)
-    rows, sources = [], Counter()
+    rows, sources, llm_calls = [], Counter(), [0]
     with (out / 'decisions.jsonl').open('x', encoding='utf-8') as dec, \
             (out / 'evaluation_metrics.csv').open('x', newline='', encoding='utf-8') as mf:
         metrics = _CsvAppender(mf)
 
         def write(rec):
             sources[rec['source']] += 1
+            llm_calls[0] += len(rec.get('llm_calls') or [])   # actual LLM calls, rejected ones included
             dec.write(json.dumps(rec, allow_nan=False) + '\n')
 
         for i, seed in enumerate(seeds, 1):
@@ -123,7 +124,8 @@ def evaluate(make_chooser, seeds, runtime, out_dir, log=print, extra=None):
             log(f"[eval {POLICY}] {i}/{len(seeds)} seed={seed} return={row['episode_return']:.2f} "
                 f"impact={row['impact_success']} ticks={row['length_ticks']} reason={row['termination_reason']}")
     summary = summarize(rows)
-    summary.update(policy=POLICY, decisions_by_source=dict(sources), seeds=[seeds[0], seeds[-1], len(seeds)], **(extra or {}))
+    summary.update(policy=POLICY, decisions_by_source=dict(sources), llm_calls_total=llm_calls[0],
+                   cache_hits=sources.get('lesson', 0), seeds=[seeds[0], seeds[-1], len(seeds)], **(extra or {}))
     write_json(out / 'evaluation_summary.json', summary)
     return summary
 

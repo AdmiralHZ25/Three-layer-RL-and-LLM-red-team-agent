@@ -22,12 +22,35 @@ Training note:
 import argparse
 import glob
 import json
+import math
 from datetime import datetime
 from pathlib import Path
 from typing import List, Optional, Union
 
 from red.caldera.experience import CalderaExperienceRecorder
 from red.agents.rl import MultiHeadDDQNAgent
+
+
+def should_stop(losses, patience=20, factor=3.0) -> bool:
+    """Divergence stop-loss for the fine-tuning loop (pure, no torch).
+
+    Returns True when the most recent loss is not finite (NaN/inf), or when the best
+    (minimum) loss happened at least `patience` steps before the end AND the most recent
+    loss is more than `factor` times that best (sustained no-improvement + inflation).
+    Normal noisy descent (still improving, or wiggling near the best) returns False.
+    """
+    if not losses:
+        return False
+    last = losses[-1]
+    if not math.isfinite(last):
+        return True
+    if len(losses) < patience:
+        return False
+    best = min(losses)
+    best_idx = losses.index(best)
+    if (len(losses) - 1) - best_idx < patience:  # best is still recent: keep going
+        return False
+    return last > factor * best
 
 
 def retrain(
@@ -38,7 +61,8 @@ def retrain(
 ) -> dict:
     """Add emulation experiences to the agent's replay buffer and run gradient steps.
 
-    Returns a dict with the number of transitions loaded and the final loss.
+    Returns a dict with the number of transitions loaded, the final loss, and whether the
+    divergence stop-loss cut training short (stopped_early).
 
     The caller is responsible for saving the agent afterwards.
     """
@@ -55,23 +79,30 @@ def retrain(
 
     if total_added == 0:
         log('Tidak ada transisi yang dimuat. Pelatihan dilewati.')
-        return {'transitions_loaded': 0, 'steps_run': 0, 'final_loss': None}
+        return {'transitions_loaded': 0, 'steps_run': 0, 'final_loss': None, 'stopped_early': False}
 
     need = max(agent.cfg.batch_size, agent.cfg.warmup)
     if len(agent.replay) < need:
         log(f'Transisi di buffer {len(agent.replay)} < {need} (batch/warmup). Tidak ada langkah gradien.')
-        return {'transitions_loaded': total_added, 'steps_run': 0, 'final_loss': None}
+        return {'transitions_loaded': total_added, 'steps_run': 0, 'final_loss': None, 'stopped_early': False}
     log(f'Total {total_added} transisi di buffer. Menjalankan {n_steps} langkah gradien…')
     last_loss = None
     steps_run = 0
+    losses = []
+    stopped_early = False
     for _ in range(n_steps):
         loss = agent.train_step()
         if loss is not None:
             last_loss = loss
             steps_run += 1
+            losses.append(loss)
+            if should_stop(losses):
+                log(f'stop-loss: divergensi terdeteksi di langkah {steps_run}, berhenti.')
+                stopped_early = True
+                break
 
     log(f'Selesai: {steps_run} langkah, loss terakhir = {last_loss}')
-    return {'transitions_loaded': total_added, 'steps_run': steps_run, 'final_loss': last_loss}
+    return {'transitions_loaded': total_added, 'steps_run': steps_run, 'final_loss': last_loss, 'stopped_early': stopped_early}
 
 
 def retrain_from_checkpoint(
@@ -106,6 +137,7 @@ def retrain_from_checkpoint(
         'transitions_loaded': stats['transitions_loaded'],
         'steps_run': stats['steps_run'],
         'final_loss': stats['final_loss'],
+        'stopped_early': stats['stopped_early'],
         'timestamp': datetime.now().isoformat(timespec='seconds'),
     }
 

@@ -19,7 +19,8 @@ from red.router.snapshot import GENERAL
 
 class StagedHybridChooser:
     def __init__(self, specialists, stage_provider, theta, delta, default_stage=GENERAL,
-                 llm_local=None, llm_api=None, acceptance=None, main_head=None, llm_only=False, prompt_goal=None):
+                 llm_local=None, llm_api=None, acceptance=None, main_head=None, llm_only=False, prompt_goal=None,
+                 lesson_cache=None):
         self.specialists = specialists
         self.stage_provider = stage_provider
         self.gate = ConfidenceGate(theta, delta)
@@ -30,6 +31,7 @@ class StagedHybridChooser:
         self.main_head = main_head
         self.llm_only = llm_only    # LLM-only framework: the LLM chooses every step; the gate is logged, not used
         self.prompt_goal = prompt_goal  # optional mission line for the LLM prompt; None = original prompt
+        self.lesson_cache = lesson_cache  # optional LessonCache: replay an accepted LLM action for a recurring situation
 
     def choose(self, candidates, knowledge=None, tick=None):
         stage = self.stage_provider(candidates, knowledge, tick)
@@ -49,6 +51,10 @@ class StagedHybridChooser:
         opts = llm_options(candidates, qm[:, mh], mask)   # legal, one per label; the LLM index refers to opts
         opts_qm = qm[opts]                               # [n_opts, K] — Q-matrix for legal options only
         prompt = build_prompt(candidates, knowledge, tick, opts, goal=self.prompt_goal)
+        if self.lesson_cache is not None and not self.llm_only:
+            hit = self.lesson_cache.lookup(routed, opts, candidates)
+            if hit is not None:
+                return Choice(index=opts[hit], source='lesson', meta={**meta, 'layer': 'lesson', 'cache_hit': True})
         for layer, llm in (('llm', self.llm_local), ('api', self.llm_api)):
             if llm is None:
                 continue
@@ -61,7 +67,9 @@ class StagedHybridChooser:
                 continue
             verdict = self.acceptance.accept(res.text, len(opts), opts_qm)
             if verdict['accepted']:
-                return Choice(index=opts[verdict['index']], source=layer, meta={**meta, 'layer': layer})
+                if self.lesson_cache is not None:
+                    self.lesson_cache.store(routed, opts, candidates, verdict['index'])
+                return Choice(index=opts[verdict['index']], source=layer, meta={**meta, 'layer': layer, 'cache_hit': False})
             meta.setdefault('rejections', []).append({'layer': layer, 'reason': verdict['reason']})
         if self.llm_only:
             return self._sleep_choice(candidates, mask, meta)
