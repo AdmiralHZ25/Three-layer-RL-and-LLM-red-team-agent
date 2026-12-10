@@ -21,6 +21,7 @@ from types import SimpleNamespace
 from red.agents.stages import StageSpecialists, max_q_stage_provider
 from red.llm.prompt import GOAL_TEXT
 from red.pipeline.wiring import build_rl_chooser, load_agents
+from red.llm.lesson_cache import LessonCache
 from red.simulator import cage4 as v3
 from red.simulator.episode import episode
 from red.evaluation import protocol as protocol_io
@@ -155,6 +156,9 @@ def build_parser():
     p.add_argument('--llm-rate', type=float, default=None, metavar='RATE',
                    help='scheduled-LLM baseline (0.0–1.0): on each step draw random float; '
                         'if < RATE call LLM directly (skip gate), else use RL. Requires --llm.')
+    p.add_argument('--lesson-cache', type=Path, default=None, metavar='PATH',
+                   help='JSON lesson-cache: a recurring situation reuses the previously accepted LLM action, '
+                        'skipping the LLM. Only populates with --llm.')
     return p
 
 
@@ -211,9 +215,11 @@ def main(argv=None):
         stage = a.stage or router_stage_provider(StageRouter(predicates=predicates), runtime.steps)
     goal = GOAL_TEXT if a.llm_goal else None
     llm_rate = a.llm_rate
+    lesson_cache = LessonCache(a.lesson_cache) if a.lesson_cache else None  # one cache shared across this run's episodes
 
     def make_chooser():
-        chooser = build_rl_chooser(agents, stage, theta, delta, llm_local=llm, llm_only=a.llm_only, prompt_goal=goal)
+        chooser = build_rl_chooser(agents, stage, theta, delta, llm_local=llm, llm_only=a.llm_only,
+                                   prompt_goal=goal, lesson_cache=lesson_cache)
         if llm_rate is not None:
             return _ScheduledLLMWrapper(chooser, llm_rate)
         return chooser
@@ -222,7 +228,7 @@ def main(argv=None):
                        seeds, runtime, a.output_dir,
                        extra={'theta': theta, 'delta': delta, 'llm_only': a.llm_only, 'select': a.select,
                               'llm_goal': a.llm_goal, 'stage_predicates': a.stage_predicates,
-                              'llm_rate': llm_rate})
+                              'llm_rate': llm_rate, 'lesson_cache': str(a.lesson_cache) if a.lesson_cache else None})
     print('EVAL SUMMARY', summary, flush=True)
     return 0
 
