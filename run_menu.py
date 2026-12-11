@@ -294,7 +294,10 @@ def _ask_objective():
 
 
 def _load_rl_chooser():
-    """Load the RL agent and return an RlChooser, or None if unavailable."""
+    """Load the multi-RL layer (general + stage specialists) and return a MultiRlChooser, or None if unavailable.
+
+    The specialists (recon/advance/impact) are loaded when their checkpoints exist; general is required. The chooser
+    routes among them per step (max-Q). Falls back to None (LLM-only) if general or the gate lock is missing."""
     if not GENERAL_CKPT.exists():
         print(f'Checkpoint not found: {GENERAL_CKPT.relative_to(ROOT)}. Falling back to LLM-only mode.')
         return None
@@ -303,12 +306,16 @@ def _load_rl_chooser():
         return None
     try:
         from red.agents.rl import MultiHeadDDQNAgent
-        from red.caldera.choosers import RlChooser, read_gate_lock
-        agent = MultiHeadDDQNAgent.load(GENERAL_CKPT)
-        agent.online.eval()
+        from red.caldera.choosers import MultiRlChooser, read_gate_lock
+        agents = {'general': MultiHeadDDQNAgent.load(GENERAL_CKPT)}
+        for stage, ckpt in HIERARCHICAL_CKPTS.items():
+            if ckpt.exists():
+                agents[stage] = MultiHeadDDQNAgent.load(ckpt)
+        for a in agents.values():
+            a.online.eval()
         theta, delta = read_gate_lock(GATE_LOCK)
-        print(f'RL agent loaded from {GENERAL_CKPT.name}. Gate: tau>={theta}, sigma<={delta}.')
-        return RlChooser(agent, theta, delta)
+        print(f'Multi-RL loaded: {", ".join(sorted(agents))}. Gate: tau>={theta}, sigma<={delta}.')
+        return MultiRlChooser(agents, theta, delta)
     except Exception as exc:
         print(f'RL agent failed to load: {exc}. Falling back to LLM-only mode.')
         return None

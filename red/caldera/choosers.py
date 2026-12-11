@@ -68,8 +68,9 @@ class RlChooser:
         return eligible[pick], info
 
     def vote(self, links, index, tick=0, horizon=1):
-        """Acceptance Gate for an LLM action (solution overview, figure 6): at least half of the K heads must rank the
-        action first among the mapped candidates. An action without a mapped tactic has no head to vote for it, so refused."""
+        """Acceptance Gate for an LLM action (solution overview, figure 6): at least half of the K heads must rank a
+        candidate of the SAME tactic class first (RL decides the tactic, the LLM the exact action+target; Caldera
+        features are tactic-level, so per-ability agreement is not meaningful). An unmapped action is refused."""
         eligible = [i for i, l in enumerate(links) if tactic_class(l.tactic)]
         if index not in eligible:
             return {'accepted': False, 'mapped': False, 'votes': 0, 'heads': None}
@@ -78,8 +79,64 @@ class RlChooser:
         qm = self.agent.q_matrix(feats).detach().cpu().numpy().astype(np.float64)
         pos = eligible.index(index)
         heads = qm.shape[1]
-        votes = sum(int(qm[:, k].argmax()) == pos for k in range(heads))
+        want = tactics[pos]   # tactic-level vote: RL decides the tactic class, the LLM the exact action+target
+        votes = sum(tactics[int(qm[:, k].argmax())] == want for k in range(heads))
         return {'accepted': 2 * votes >= heads, 'mapped': True, 'votes': votes, 'heads': heads}
+
+
+class MultiRlChooser:
+    """Multi-RL layer for the Caldera loop: several stage specialists instead of one general agent.
+
+    ``agents`` is a dict stage -> MultiHeadDDQNAgent (e.g. {'general','recon','advance','impact'}). The loop
+    gives no stage, so each step the chooser routes by itself: the specialist whose best main-head Q over the
+    mapped candidates is highest ("most confident here") is used for both the Confidence Gate pick and the
+    Acceptance Gate vote. Routing is recomputed deterministically in choose() and vote() from the same inputs,
+    so they always agree. Drop-in for RlChooser: identical choose()/vote() signatures.
+    """
+
+    def __init__(self, agents, theta, delta):
+        if not agents:
+            raise ValueError('MultiRlChooser needs at least one stage agent')
+        self.agents = dict(agents)
+        self.gate = ConfidenceGate(theta, delta)
+
+    def _route(self, links, tick, horizon):
+        """Return (routed_stage, agent, eligible_idx, q_matrix, tactics) or (None, None, [], None, [])."""
+        eligible = [i for i, l in enumerate(links) if tactic_class(l.tactic)]
+        if not eligible:
+            return None, None, [], None, []
+        tactics = [tactic_class(links[i].tactic) for i in eligible]
+        feats = np.stack([caldera_features(t, tick, horizon) for t in tactics])
+        best = None   # (score, stage, agent, qm)
+        for stage, agent in self.agents.items():
+            qm = agent.q_matrix(feats).detach().cpu().numpy().astype(np.float64)
+            score = float(qm[:, agent.cfg.main_head].max())
+            if best is None or score > best[0]:
+                best = (score, stage, agent, qm)
+        _, stage, agent, qm = best
+        return stage, agent, eligible, qm, tactics
+
+    def choose(self, links, stage=None, tick=0, horizon=1, history=None):
+        routed, agent, eligible, qm, tactics = self._route(links, tick, horizon)
+        if not eligible:
+            return None, {'source': 'rl_no_mapped_candidate'}
+        d = self.gate.decide(qm, agent.cfg.main_head)
+        pick = d['action']
+        info = {'source': 'RL', 'stage': routed, 'tactic': tactics[pick], 'tau': d['tau'],
+                'sigma': d['sigma'], 'gate_passed': d['passed']}
+        return eligible[pick], info
+
+    def vote(self, links, index, tick=0, horizon=1):
+        """Acceptance Gate using the routed specialist's heads: at least half must rank a candidate of the SAME
+        tactic class as ``index`` first (RL decides the tactic, the LLM the exact action+target)."""
+        routed, agent, eligible, qm, tactics = self._route(links, tick, horizon)
+        if not eligible or index not in eligible:
+            return {'accepted': False, 'mapped': False, 'votes': 0, 'heads': None, 'stage': routed}
+        pos = eligible.index(index)
+        heads = qm.shape[1]
+        want = tactics[pos]   # tactic-level vote: RL decides the tactic class, the LLM the exact action+target
+        votes = sum(tactics[int(qm[:, k].argmax())] == want for k in range(heads))
+        return {'accepted': 2 * votes >= heads, 'mapped': True, 'votes': votes, 'heads': heads, 'stage': routed}
 
 
 class HybridChooser:

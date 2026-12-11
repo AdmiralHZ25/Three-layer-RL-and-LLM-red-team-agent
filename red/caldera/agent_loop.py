@@ -40,6 +40,7 @@ from pathlib import Path
 
 from red.caldera.action_scope import forbidden_reason
 from red.caldera.facts import extract_facts
+from red.caldera.mapping import tactic_class
 from red.caldera.memory import RunMemory
 from red.caldera.planner import (BATCH_MAX, CHECK_MAX_TOKENS, CHOICE_MAX_TOKENS, PLAN_MAX_TOKENS, SHORTLIST_SIZE,
                                  build_choice_prompt, build_done_prompt, build_plan_prompt, evidence_in_output,
@@ -49,6 +50,32 @@ from red.caldera.runner import _new_facts
 from red.caldera.scope import Scope, ScopeViolation
 
 OK_STATUS = '0'
+
+
+def _mapped_verdict(link):
+    """Safety/legality screen used when the RL Confidence Gate has DEFERRED (RL not confident): the LLM decides, and
+    the action is accepted if it maps to a known tactic. Scope.check_link still enforces the allow-list, lab host and
+    control-command limits downstream. No RL majority vote here -- requiring RL to endorse the LLM exactly where RL
+    admitted low confidence cancelled the LLM layer (the structural deadlock in runs 20261211-111813 / -115009)."""
+    ok = bool(tactic_class(getattr(link, 'tactic', None)))
+    return {'accepted': ok, 'reason': 'mapped' if ok else 'unmapped', 'votes': None, 'heads': None, 'stage': None}
+
+
+def select_accepted_batch(candidate_indices, vote_fn, cap):
+    """Screen several LLM candidate indices through the Acceptance Gate and keep every accepted one, up to ``cap``.
+
+    ``vote_fn(index)`` returns the gate verdict dict ({'accepted': bool, 'votes', 'heads', 'stage', ...}). Returns
+    (accepted_indices, tried) where ``tried`` records each candidate's verdict for the step log. This is the
+    multi-attack-per-step core: on one beacon the agent sends ALL accepted candidates together instead of one.
+    """
+    batch, tried = [], []
+    for cand in candidate_indices:
+        v = vote_fn(cand)
+        tried.append({'index': cand, 'accepted': v['accepted'], 'votes': v.get('votes'),
+                      'heads': v.get('heads'), 'stage': v.get('stage')})
+        if v['accepted'] and len(batch) < cap:
+            batch.append(cand)
+    return batch, tried
 HUMAN_STATUSES = frozenset({'untrusted', 'high_viz'})
 
 ATOMIC_MISSING = 'PathToAtomicsFolder'   # the text that marks a command which needs the Atomic Red Team module on the VM
@@ -225,8 +252,9 @@ def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_
                 if _rl_idx is not None and rl_step_info.get('gate_passed'):
                     rl_pick = short[_rl_idx]
 
-            # Otherwise the LLM chooses from the shortlist. In RL+LLM mode it chooses one action, checked by the vote below.
-            llm_budget = 1 if rl_chooser is not None else BATCH_MAX
+            # The LLM offers up to BATCH_MAX candidates for this one step (both modes). In RL+LLM the vote screens them
+            # and every accepted one is sent together on the single beacon; in LLM-only the whole batch is sent.
+            llm_budget = BATCH_MAX
             if rl_pick is None:
                 kind, value, reply, err = _ask_choice(
                     llm, build_choice_prompt(objective, short, notes, history, plan, verify=verifying,
@@ -246,14 +274,23 @@ def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_
             api_verdict = None
             if rl_pick is not None:
                 batch, source = [rl_pick], 'RL'
+            elif kind != 'indices':
+                batch, source = [], 'LLM'
+            elif rl_chooser is None:
+                batch, source = [short[i] for i in value[:llm_budget]], 'LLM'   # LLM-only: run the batch together
             else:
-                batch = [short[i] for i in value[:llm_budget]] if kind == 'indices' else []
+                # RL Confidence Gate DEFERRED (RL not confident) -> the LLM decides this step. Acceptance is a
+                # safety/legality screen only (_mapped_verdict; Scope.check_link enforces allow-list/host/controls
+                # below), NOT an RL majority vote -- the RL veto applies only when RL IS confident (then it acts above).
+                # Every screened candidate (up to BATCH_MAX) is sent TOGETHER on the single beacon: several attacks at
+                # once to find and hit a vulnerability fast, no second beacon needed.
                 source = 'LLM'
-                if batch and rl_chooser is not None:
-                    # Acceptance Gate (figure 6): at least half of the heads must rank the LLM's action first.
-                    verdict = rl_chooser.vote(short, value[0], tick=step, horizon=max_steps)
-                    if not verdict['accepted']:
-                        batch = []
+                accepted_idx, tried = select_accepted_batch(
+                    value[:llm_budget],
+                    lambda c: _mapped_verdict(short[c]),
+                    BATCH_MAX)
+                batch = [short[i] for i in accepted_idx]
+                verdict = {'accepted': bool(batch), 'batch_accepted': len(batch), 'mode': 'llm_decides', 'tried': tried}
 
             # Layer 3 (API LLM): try if on-prem LLM was rejected by Acceptance Gate.
             if not batch and rl_chooser is not None and llm_api is not None:
@@ -263,7 +300,7 @@ def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_
                     len(short), max_n=1,
                 )
                 if api_kind == 'indices' and api_value:
-                    api_verdict = rl_chooser.vote(short, api_value[0], tick=step, horizon=max_steps)
+                    api_verdict = _mapped_verdict(short[api_value[0]])   # RL deferred -> safety screen, not RL veto
                     if api_verdict['accepted']:
                         batch = [short[api_value[0]]]
                         source = 'api_llm'
