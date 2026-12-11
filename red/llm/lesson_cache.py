@@ -35,7 +35,7 @@ class LessonCache:
         """Record signature -> accepted action-class name; persist to JSON if a path was given."""
         self._cache[self.signature(stage, opts, candidates)] = type(candidates[opts[chosen_opts_index]][1]).__name__
         if self.path:
-            tmp = self.path + '.tmp'
+            tmp = f'{self.path}.tmp'   # str() so a pathlib.Path works too, not only a str path
             with open(tmp, 'w', encoding='utf-8') as f:
                 json.dump(self._cache, f)
             os.replace(tmp, self.path)

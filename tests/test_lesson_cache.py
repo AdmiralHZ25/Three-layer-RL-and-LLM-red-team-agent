@@ -53,6 +53,17 @@ class LessonCacheTests(unittest.TestCase):
             reopened = LessonCache(path)
             self.assertEqual(reopened.lookup(STAGE, OPTS, CANDS), 0)
 
+    def test_store_accepts_a_pathlib_path(self):
+        # Regression: store() built the temp name with self.path + '.tmp', which raised TypeError when
+        # path was a pathlib.Path (as pipeline_eval passes). It must work with a Path, not only a str.
+        import pathlib
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'lessons.json'
+            lc = LessonCache(path)
+            lc.store(STAGE, OPTS, CANDS, 1)             # accepted Exploit (opts position 1)
+            self.assertTrue(path.exists())
+            self.assertEqual(LessonCache(path).lookup(STAGE, OPTS, CANDS), 1)
+
 
 if __name__ == '__main__':
     unittest.main()

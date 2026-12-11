@@ -22,6 +22,7 @@ from red.agents.stages import StageSpecialists, max_q_stage_provider
 from red.llm.prompt import GOAL_TEXT
 from red.pipeline.wiring import build_rl_chooser, load_agents
 from red.llm.lesson_cache import LessonCache
+from red.llm.acceptance import AcceptanceGate
 from red.simulator import cage4 as v3
 from red.simulator.episode import episode
 from red.evaluation import protocol as protocol_io
@@ -159,6 +160,9 @@ def build_parser():
     p.add_argument('--lesson-cache', type=Path, default=None, metavar='PATH',
                    help='JSON lesson-cache: a recurring situation reuses the previously accepted LLM action, '
                         'skipping the LLM. Only populates with --llm.')
+    p.add_argument('--accept-vote', type=float, default=None, metavar='FRAC',
+                   help='Acceptance Gate: fraction of the K RL heads that must agree with the LLM pick for it '
+                        'to be accepted (default 0.5). Lower accepts more LLM actions. Requires --llm.')
     return p
 
 
@@ -194,6 +198,10 @@ def main(argv=None):
         raise SystemExit('--llm-rate needs --llm <backend>')
     if a.llm_rate is not None and not (0.0 <= a.llm_rate <= 1.0):
         raise SystemExit('--llm-rate must be between 0.0 and 1.0')
+    if a.accept_vote is not None and not a.llm:
+        raise SystemExit('--accept-vote needs --llm <backend>')
+    if a.accept_vote is not None and not (0.0 <= a.accept_vote <= 1.0):
+        raise SystemExit('--accept-vote must be between 0.0 and 1.0')
     llm = None
     if a.llm:
         from red.llm.factory import make_llm
@@ -216,10 +224,11 @@ def main(argv=None):
     goal = GOAL_TEXT if a.llm_goal else None
     llm_rate = a.llm_rate
     lesson_cache = LessonCache(a.lesson_cache) if a.lesson_cache else None  # one cache shared across this run's episodes
+    acceptance = AcceptanceGate(min_vote_fraction=a.accept_vote) if a.accept_vote is not None else None
 
     def make_chooser():
         chooser = build_rl_chooser(agents, stage, theta, delta, llm_local=llm, llm_only=a.llm_only,
-                                   prompt_goal=goal, lesson_cache=lesson_cache)
+                                   prompt_goal=goal, lesson_cache=lesson_cache, acceptance=acceptance)
         if llm_rate is not None:
             return _ScheduledLLMWrapper(chooser, llm_rate)
         return chooser
@@ -228,7 +237,8 @@ def main(argv=None):
                        seeds, runtime, a.output_dir,
                        extra={'theta': theta, 'delta': delta, 'llm_only': a.llm_only, 'select': a.select,
                               'llm_goal': a.llm_goal, 'stage_predicates': a.stage_predicates,
-                              'llm_rate': llm_rate, 'lesson_cache': str(a.lesson_cache) if a.lesson_cache else None})
+                              'llm_rate': llm_rate, 'lesson_cache': str(a.lesson_cache) if a.lesson_cache else None,
+                              'accept_vote': a.accept_vote})
     print('EVAL SUMMARY', summary, flush=True)
     return 0
 
