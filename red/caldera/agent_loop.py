@@ -52,13 +52,17 @@ from red.caldera.scope import Scope, ScopeViolation
 OK_STATUS = '0'
 
 
-def _mapped_verdict(link):
-    """Safety/legality screen used when the RL Confidence Gate has DEFERRED (RL not confident): the LLM decides, and
-    the action is accepted if it maps to a known tactic. Scope.check_link still enforces the allow-list, lab host and
-    control-command limits downstream. No RL majority vote here -- requiring RL to endorse the LLM exactly where RL
-    admitted low confidence cancelled the LLM layer (the structural deadlock in runs 20261211-111813 / -115009)."""
-    ok = bool(tactic_class(getattr(link, 'tactic', None)))
-    return {'accepted': ok, 'reason': 'mapped' if ok else 'unmapped', 'votes': None, 'heads': None, 'stage': None}
+def _sendable_verdict(link, own_hosts):
+    """Safety/legality screen used when the RL Confidence Gate has DEFERRED (RL not confident): the LLM decides, and a
+    candidate is accepted if it will pass Scope.check_link -- its target is a lab host. The ability is already in the
+    offered allow-list (shortlist is a subset of the offered links). Mapping to a tactic is NOT required: an
+    allow-listed-but-unmapped action is allowed (so one unmapped guess no longer ends the run), while an off-scope
+    host is screened out here so it never triggers the run-killing ScopeViolation downstream. No RL majority vote --
+    requiring RL to endorse the LLM exactly where RL admitted low confidence cancelled the LLM layer."""
+    host = (getattr(link, 'target', None) or '').lower()
+    ok = host in {h.lower() for h in own_hosts}
+    return {'accepted': ok, 'reason': 'sendable' if ok else 'off-scope-host',
+            'mapped': bool(tactic_class(getattr(link, 'tactic', None))), 'votes': None, 'heads': None, 'stage': None}
 
 
 def select_accepted_batch(candidate_indices, vote_fn, cap):
@@ -287,7 +291,7 @@ def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_
                 source = 'LLM'
                 accepted_idx, tried = select_accepted_batch(
                     value[:llm_budget],
-                    lambda c: _mapped_verdict(short[c]),
+                    lambda c: _sendable_verdict(short[c], own_hosts),
                     BATCH_MAX)
                 batch = [short[i] for i in accepted_idx]
                 verdict = {'accepted': bool(batch), 'batch_accepted': len(batch), 'mode': 'llm_decides', 'tried': tried}
@@ -300,7 +304,7 @@ def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_
                     len(short), max_n=1,
                 )
                 if api_kind == 'indices' and api_value:
-                    api_verdict = _mapped_verdict(short[api_value[0]])   # RL deferred -> safety screen, not RL veto
+                    api_verdict = _sendable_verdict(short[api_value[0]], own_hosts)   # RL deferred -> safety screen, not RL veto
                     if api_verdict['accepted']:
                         batch = [short[api_value[0]]]
                         source = 'api_llm'

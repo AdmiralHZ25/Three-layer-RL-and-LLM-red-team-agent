@@ -15,26 +15,38 @@ for _name in ('red.caldera.experience', 'red.agents.rl'):
 sys.modules['red.caldera.experience'].CalderaExperienceRecorder = object
 sys.modules['red.agents.rl'].MultiHeadDDQNAgent = object
 
-from red.caldera.agent_loop import select_accepted_batch, _mapped_verdict
+from red.caldera.agent_loop import select_accepted_batch, _sendable_verdict
+
+HOSTS = ('DESKTOP-37SB23V',)
 
 
 class _Link:
-    def __init__(self, tactic): self.tactic = tactic
+    def __init__(self, tactic, target='DESKTOP-37SB23V'):
+        self.tactic = tactic
+        self.target = target
 
 
-class MappedVerdictTests(unittest.TestCase):
-    def test_mapped_tactic_accepted(self):
-        v = _mapped_verdict(_Link('privilege-escalation'))
+class SendableVerdictTests(unittest.TestCase):
+    def test_lab_host_target_accepted_even_if_unmapped(self):
+        # the key fix: an unmapped tactic on a lab host is now accepted (no early stop)
+        v = _sendable_verdict(_Link('not-a-real-tactic', 'DESKTOP-37SB23V'), HOSTS)
         self.assertTrue(v['accepted'])
-        self.assertEqual(v['reason'], 'mapped')
+        self.assertEqual(v['reason'], 'sendable')
+        self.assertFalse(v['mapped'])
 
-    def test_unmapped_tactic_rejected(self):
-        v = _mapped_verdict(_Link('not-a-real-tactic'))
+    def test_mapped_tactic_on_lab_host_accepted(self):
+        v = _sendable_verdict(_Link('privilege-escalation', 'DESKTOP-37SB23V'), HOSTS)
+        self.assertTrue(v['accepted'])
+        self.assertTrue(v['mapped'])
+
+    def test_off_scope_host_rejected(self):
+        # a target outside the lab is screened out so it never triggers the run-killing ScopeViolation
+        v = _sendable_verdict(_Link('privilege-escalation', '10.9.9.9'), HOSTS)
         self.assertFalse(v['accepted'])
-        self.assertEqual(v['reason'], 'unmapped')
+        self.assertEqual(v['reason'], 'off-scope-host')
 
-    def test_missing_tactic_rejected(self):
-        v = _mapped_verdict(_Link(None))
+    def test_empty_target_rejected(self):
+        v = _sendable_verdict(_Link('privilege-escalation', ''), HOSTS)
         self.assertFalse(v['accepted'])
 
 
