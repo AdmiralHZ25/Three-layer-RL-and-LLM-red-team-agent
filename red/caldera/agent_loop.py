@@ -60,7 +60,10 @@ def _sendable_verdict(link, own_hosts):
     host is screened out here so it never triggers the run-killing ScopeViolation downstream. No RL majority vote --
     requiring RL to endorse the LLM exactly where RL admitted low confidence cancelled the LLM layer."""
     host = (getattr(link, 'target', None) or '').lower()
-    ok = host in {h.lower() for h in own_hosts}
+    # Accept when host matches a lab host, OR when Caldera omitted the host field
+    # (empty string): the link was fetched via get_all_candidates(paw) so it
+    # belongs to our agent; Scope.check_link enforces the hard boundary below.
+    ok = not host or host in {h.lower() for h in own_hosts}
     return {'accepted': ok, 'reason': 'sendable' if ok else 'off-scope-host',
             'mapped': bool(tactic_class(getattr(link, 'tactic', None))), 'votes': None, 'heads': None, 'stage': None}
 

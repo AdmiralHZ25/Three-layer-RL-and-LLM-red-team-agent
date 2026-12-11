@@ -72,6 +72,11 @@ def retrain(
         if not transitions:
             log(f'  {path}: kosong, dilewati.')
             continue
+        # Skip files whose feature dimension doesn't match the loaded agent.
+        t0_dim = transitions[0].feature.shape[0] if transitions else None
+        if t0_dim is not None and t0_dim != agent.feature_dim:
+            log(f'  {path}: feature dim {t0_dim} != agent {agent.feature_dim}, dilewati.')
+            continue
         for t in transitions:
             agent.replay.add(t.feature, t.reward, t.next_features, t.done, t.duration, t.mask)
         total_added += len(transitions)

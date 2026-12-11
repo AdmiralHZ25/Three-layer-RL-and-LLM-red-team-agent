@@ -106,4 +106,4 @@ TEMPLATE """{%- if tools %}
     {%- endif %}
 {%- endif %}"""
 PARAMETER temperature 0
-PARAMETER num_ctx 4096
+PARAMETER num_ctx 1048576

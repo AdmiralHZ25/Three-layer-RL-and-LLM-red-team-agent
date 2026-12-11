@@ -41,9 +41,8 @@ class OllamaClient(LLMClient):
         # is kept for the index-only pipeline. The Caldera agent loop passes its own cap per call, because a plan, a stop
         # reason or an evidence quote does not fit in 16 tokens (it was cut off in the 19 Nov runs).
         cap = 16 if num_predict is None else int(num_predict)
-        # 8192 context for the deduplicated option list
         body = {'model': self.model, 'prompt': prompt, 'stream': False,
-                'options': {'temperature': self.temperature, 'num_predict': cap, 'num_ctx': 8192, **self.options}}
+                'options': {'temperature': self.temperature, 'num_predict': cap, 'num_ctx': 1048576, **self.options}}
         # Disable thinking only for Qwen3 models: they enable chain-of-thought by default and
         # output a <think>…</think> block that breaks the integer-only acceptance gate.
         if self.no_think or 'qwen3' in self.model.lower():
