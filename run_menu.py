@@ -321,28 +321,27 @@ def _load_rl_chooser():
         return None
 
 
-def _caldera_run_parallel(client, C):
-    """Mode 3: 3 parallel paths with tactic-domain partition (Recon / Pivot / Impact).
+def _caldera_run_parallel(client, C, make_rl_chooser=None):
+    """3 parallel paths with tactic-domain partition (Recon / Pivot / Impact).
 
     Each path gets its own Caldera agent (paw) so their operations do not conflict.
     All 3 paths share one stop_file: whichever path first reaches the objective
     touches the file and the others stop at their next step.
 
-    For best performance set OLLAMA_NUM_PARALLEL=3 before starting Ollama so the
-    model can serve all 3 paths concurrently:
-        OLLAMA_NUM_PARALLEL=3 ollama serve
+    make_rl_chooser: callable() -> a fresh RlChooser per path, or None for LLM-only paths.
+    Requires OLLAMA_NUM_PARALLEL=3 on the Ollama server for true parallel LLM inference.
     """
     from red.caldera.client import CalderaClient, CalderaError
     from red.caldera.multi_agent import run_multi_agentic
     from red.caldera.mcp_server import SharedMemoryHub, DEFAULT_ASSIGNMENTS, serve_mcp
     from red.llm import make_llm
 
-    print('\n=== PARALLEL PATHS: 3 concurrent tactic-domain agents ===')
+    mode_label = f'RL + LLM — parallel (Recon/Pivot/Impact)' if make_rl_chooser else f'LLM only — parallel (Recon/Pivot/Impact)'
+    print(f'\n=== PARALLEL PATHS: 3 concurrent paths ({mode_label}) ===')
     print('Tactic domains:')
     print('  Path 0 (Recon)  : collection, defense-evasion, execution')
     print('  Path 1 (Pivot)  : lateral-movement, persistence, execution, credential-access')
     print('  Path 2 (Impact) : impact, privilege-escalation, credential-access')
-    print('\nNote: set OLLAMA_NUM_PARALLEL=3 before starting Ollama for true parallelism.')
     print('\nPick one Caldera agent per path (they can be the same host if only one agent is live):')
 
     agents = []
@@ -369,6 +368,7 @@ def _caldera_run_parallel(client, C):
     for i, (agent, domain) in enumerate(zip(agents, ('Recon', 'Pivot', 'Impact'))):
         print(f"  path {i} ({domain:<6}) : {agent['host']}   (paw {agent['paw']})")
     print(f'  objective : {objective}')
+    print(f'  mode      : {mode_label}')
     print(f"  limits    : {C.CALDERA_RUN_MAX_STEPS} steps per path, {int(C.CALDERA_RUN_MAX_SECONDS)} seconds, "
           f'stop after {C.CALDERA_MAX_CONSECUTIVE_FAILURES} consecutive failures')
     print(f"  stop file : create file {stop_file}")
@@ -409,6 +409,7 @@ def _caldera_run_parallel(client, C):
         max_steps=C.CALDERA_RUN_MAX_STEPS,
         max_seconds=C.CALDERA_RUN_MAX_SECONDS,
         max_failures=C.CALDERA_MAX_CONSECUTIVE_FAILURES,
+        make_rl_chooser=make_rl_chooser,
         tactic_assignments=list(DEFAULT_ASSIGNMENTS),
         hub=hub,
     )
@@ -459,22 +460,27 @@ def caldera_run():
         return
 
     print('\nAction selection mode:')
-    print('  1. LLM only        — Ollama plans and picks every step (single path)')
-    print('  2. RL + LLM        — RL picks when confident, LLM fallback (single path)')
-    print('  3. Parallel paths  — 3 concurrent paths: Recon / Pivot / Impact tactic domains')
+    print('  1. LLM only  — LLM plans and picks every step')
+    print('  2. RL + LLM  — RL picks when confident, LLM fallback')
     mode_input = input('Mode (Enter = 1): ').strip() or '1'
-    use_parallel = mode_input == '3'
     use_rl = mode_input == '2'
     rl_chooser = _load_rl_chooser() if use_rl else None
     if use_rl and rl_chooser is None:
         use_rl = False   # fell back to LLM-only due to load error
 
+    print('\nPaths:')
+    print('  1. Single   — one sequential path')
+    print('  3. Parallel — 3 concurrent paths: Recon / Pivot / Impact tactic domains')
+    paths_input = input('Paths (Enter = 1): ').strip() or '1'
+    use_parallel = paths_input == '3'
+
     client = CalderaClient()
     try:
-        # Mode 3: parallel paths — each path needs its own agent (paw).
-        # Paths share the same Caldera server; each creates its own operation.
+        # Parallel mode: 3 concurrent tactic-domain paths sharing one stop_file.
+        # RL+LLM mode is passed through so each path uses the same gate logic.
         if use_parallel:
-            _caldera_run_parallel(client, C)
+            make_rl_chooser_fn = _load_rl_chooser if use_rl else None
+            _caldera_run_parallel(client, C, make_rl_chooser=make_rl_chooser_fn)
             return
 
         agent = _choose_agent(client)
