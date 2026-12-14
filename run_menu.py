@@ -420,6 +420,9 @@ def _caldera_run_parallel(client, C, make_rl_chooser=None):
     exp_recorders = [CalderaExperienceRecorder(max_steps=C.CALDERA_RUN_MAX_STEPS, heads=5)
                      for _ in range(len(tasks))]
 
+    from red.hexstrike import HexStrikeIntegration
+    hexstrike = HexStrikeIntegration(hub=hub, lab_hosts=lab_hosts)
+
     print('\nStarting parallel paths. Steps from all paths are printed below.')
     result = run_multi_agentic(
         make_client=make_client,
@@ -436,6 +439,7 @@ def _caldera_run_parallel(client, C, make_rl_chooser=None):
         hub=hub,
         experience_recorders=exp_recorders,
         curated_ids=_CURATED_IDS,
+        hexstrike=hexstrike,
     )
 
     winner = result['winner']
@@ -585,6 +589,8 @@ def caldera_run():
 
         if _CURATED_IDS:
             print(f'  curated   : {len(_CURATED_IDS)} Windows ATT&CK abilities (filtered from Caldera YAML)')
+        from red.hexstrike.integration import HexStrikeIntegration
+        hexstrike = HexStrikeIntegration(hub=None, lab_hosts=C.CALDERA_LAB_HOSTS, log=print)
         print('\nStarting. Each step is printed below.')
         summary = run_agentic(client, llm, objective, C.CALDERA_PAW, C.CALDERA_LAB_HOSTS, run_dir,
                               stop_file=run_root / 'STOP', max_steps=C.CALDERA_RUN_MAX_STEPS,
@@ -593,7 +599,8 @@ def caldera_run():
                               rl_chooser=rl_chooser,
                               experience_recorder=experience_recorder,
                               llm_api=None,
-                              curated_ids=_CURATED_IDS)
+                              curated_ids=_CURATED_IDS,
+                              hexstrike=hexstrike)
 
         if experience_recorder is not None and experience_recorder.transitions:
             exp_path = run_dir / 'experience.npz'

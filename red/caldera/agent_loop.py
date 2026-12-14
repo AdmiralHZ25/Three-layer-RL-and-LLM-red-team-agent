@@ -199,7 +199,8 @@ def _finish(run_dir, summary):
 
 def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_steps, max_seconds=None,
                 max_failures=3, rl_chooser=None, experience_recorder=None, log=print, llm_api=None,
-                tactic_whitelist=None, hub=None, path_id=0, plan=None, curated_ids=None):
+                tactic_whitelist=None, hub=None, path_id=0, plan=None, curated_ids=None,
+                hexstrike=None):
     objective = (objective or '').strip()
     if not objective:
         raise ValueError('the objective is empty')
@@ -411,6 +412,9 @@ def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_
                 record_check = check if status == OK_STATUS else None
                 _log(steps, step, link, {**choice_base, 'tactic': link.tactic}, status, output, link_id=link_id,
                      check=record_check)
+                # Pass successful step output to HexStrike for hash extraction / cracking.
+                if hexstrike is not None and status in (OK_STATUS, 1) and output:
+                    hexstrike.process_step(output, path_id)
             log(f'step {step}: ' + '; '.join(f'[{link.tactic}] {link.name or link.ability_id} -> {status}'
                                               for link, status in zip(batch, statuses)))
             human = [status for status in statuses if status in HUMAN_STATUSES]

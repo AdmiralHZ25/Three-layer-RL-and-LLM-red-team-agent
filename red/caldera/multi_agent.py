@@ -24,7 +24,7 @@ from red.caldera.planner import PLAN_MAX_TOKENS, build_plan_prompt, parse_plan
 def run_multi_agentic(make_client, llm, tasks, lab_hosts, base_run_dir, stop_file, max_steps,
                       max_seconds=None, max_failures=3, make_rl_chooser=None, log=print, llm_api=None,
                       tactic_assignments=None, hub=None, experience_recorders=None, curated_ids=None,
-                      run_one=run_agentic):
+                      hexstrike=None, run_one=run_agentic):
     """Run one path-agent per task concurrently; the first to reach the objective stops the rest.
 
     tasks              : list of (objective, paw) -- one parallel path each.
@@ -77,7 +77,8 @@ def run_multi_agentic(make_client, llm, tasks, lab_hosts, base_run_dir, stop_fil
                        max_steps, max_seconds=max_seconds, max_failures=max_failures,
                        rl_chooser=(make_rl_chooser() if make_rl_chooser else None), log=log,
                        llm_api=llm_api, tactic_whitelist=whitelist, hub=hub, path_id=i,
-                       plan=coordinator_plan, experience_recorder=recorder, curated_ids=curated_ids)
+                       plan=coordinator_plan, experience_recorder=recorder, curated_ids=curated_ids,
+                       hexstrike=hexstrike)
 
     started = time.monotonic()
     summaries = [None] * len(tasks)
