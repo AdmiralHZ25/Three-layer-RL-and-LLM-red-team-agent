@@ -7,6 +7,7 @@ Test-split seeds (40000-40499) are refused.
 """
 import csv
 import json
+import os
 import statistics
 import sys
 import urllib.error
@@ -17,9 +18,24 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 CKPT_DIR = ROOT / 'checkpoints'
+CALDERA_ROOT = ROOT / 'caldera'
+
+# Build curated ability index once at startup from local YAML files.
+# Only Windows + standard ATT&CK red-team tactics — filters out noise from Caldera plugins.
+_CURATED_IDS = None
+try:
+    from red.caldera.action_scope import build_curated_ids
+    _CURATED_IDS = build_curated_ids(CALDERA_ROOT)
+    if _CURATED_IDS:
+        pass  # logged later when menu starts
+except Exception:
+    pass
 # general_v2_seed42_ep500.pt: trained with 20-dim features (current ATT&CK encoding).
 # Falls back to hierarchical_stage0_ep500.pt if the new checkpoint does not exist yet.
-GENERAL_CKPT = (CKPT_DIR / 'general_v2_seed42_ep500.pt'
+# Auto-pick: prefer the latest fine-tuned checkpoint (general_seed42_ftN.pt), fall back to base.
+_ft_ckpts = sorted(CKPT_DIR.glob('general_seed42_ft*.pt'))
+GENERAL_CKPT = (_ft_ckpts[-1] if _ft_ckpts
+                else CKPT_DIR / 'general_v2_seed42_ep500.pt'
                 if (CKPT_DIR / 'general_v2_seed42_ep500.pt').exists()
                 else CKPT_DIR / 'hierarchical_stage0_ep500.pt')
 SPECIALIST_CKPTS = {stage: CKPT_DIR / f'{stage}.pt' for stage in ('recon', 'advance', 'impact')}
@@ -349,6 +365,11 @@ def _caldera_run_parallel(client, C, make_rl_chooser=None):
         return
     agents = [agent, agent, agent]
 
+    # check_paw() reads config.CALDERA_PAW directly; set it now so all 3 threads pass validation.
+    from red import config as _rc_cfg
+    _rc_cfg.CALDERA_PAW = agent['paw']
+    _rc_cfg.CALDERA_LAB_HOSTS = (agent['host'],)
+
     objective = _ask_objective()
     if objective is None:
         print('Cancelled. Nothing sent.')
@@ -394,6 +415,11 @@ def _caldera_run_parallel(client, C, make_rl_chooser=None):
         from red.caldera.client import CalderaClient
         return CalderaClient()
 
+    # One experience recorder per path so RL can learn from all 3 paths.
+    from red.caldera.experience import CalderaExperienceRecorder
+    exp_recorders = [CalderaExperienceRecorder(max_steps=C.CALDERA_RUN_MAX_STEPS, heads=5)
+                     for _ in range(len(tasks))]
+
     print('\nStarting parallel paths. Steps from all paths are printed below.')
     result = run_multi_agentic(
         make_client=make_client,
@@ -408,6 +434,8 @@ def _caldera_run_parallel(client, C, make_rl_chooser=None):
         make_rl_chooser=make_rl_chooser,
         tactic_assignments=list(DEFAULT_ASSIGNMENTS),
         hub=hub,
+        experience_recorders=exp_recorders,
+        curated_ids=_CURATED_IDS,
     )
 
     winner = result['winner']
@@ -425,10 +453,39 @@ def _caldera_run_parallel(client, C, make_rl_chooser=None):
             continue
         status = 'REACHED' if s.get('objective_reached') else s.get('stop', 'unknown')
         print(f'  Path {i} ({domain:<6}): steps_sent={s.get("steps_sent", 0)}  stop={status}')
+        if s.get('error'):
+            print(f'    ERROR: {s["error"]}')
     hub_status = hub_final.status()
     print(f'Logs: {run_dir}')
     print(f'Shared facts pool: {hub_status["facts_count"]} entries  '
           f'(winner path: {hub_status["winner"]})')
+
+    # Save each path's experience and merge into the shared pool.
+    import numpy as np
+    merged_path = ROOT / 'runs' / 'experience_merged.npz'
+    new_files = []
+    for i, rec in enumerate(exp_recorders):
+        if rec.transitions:
+            ep = run_dir / f'path_{i}' / 'experience.npz'
+            rec.save(ep)
+            new_files.append(ep)
+            print(f'  Path {i} experience: {len(rec.transitions)} transitions → {ep.relative_to(ROOT)}')
+    if new_files:
+        # Merge new transitions into experience_merged.npz.
+        arrays = {}
+        if merged_path.exists():
+            m = np.load(merged_path, allow_pickle=True)
+            arrays = {k: m[k] for k in m.files}
+        for ep in new_files:
+            n = np.load(ep, allow_pickle=True)
+            if not arrays:
+                arrays = {k: n[k] for k in n.files}
+            else:
+                for k in ('feature', 'reward', 'done', 'duration', 'mask', 'next_count', 'next_feat'):
+                    arrays[k] = np.concatenate([arrays[k], n[k]])
+        np.savez(merged_path, **arrays)
+        total = np.load(merged_path)['feature'].shape[0]
+        print(f'experience_merged.npz updated → {total} transitions total')
 
 
 def caldera_run():
@@ -506,6 +563,11 @@ def caldera_run():
         # Used only for this run: the check in client.check_paw reads these settings.
         C.CALDERA_PAW = agent['paw']
         C.CALDERA_LAB_HOSTS = (agent['host'],)
+        os.environ['CALDERA_PAW'] = agent['paw']
+        os.environ['CALDERA_LAB_HOSTS'] = agent['host']
+        from red import config as _rc
+        _rc.CALDERA_PAW = agent['paw']
+        _rc.CALDERA_LAB_HOSTS = (agent['host'],)
         client.check_paw(C.CALDERA_PAW)
         llm = make_llm()
         run_dir = run_root / datetime.now().strftime('%Y%m%d-%H%M%S')
@@ -521,6 +583,8 @@ def caldera_run():
             )
             print('Experience will be recorded to experience.npz in the run folder.')
 
+        if _CURATED_IDS:
+            print(f'  curated   : {len(_CURATED_IDS)} Windows ATT&CK abilities (filtered from Caldera YAML)')
         print('\nStarting. Each step is printed below.')
         summary = run_agentic(client, llm, objective, C.CALDERA_PAW, C.CALDERA_LAB_HOSTS, run_dir,
                               stop_file=run_root / 'STOP', max_steps=C.CALDERA_RUN_MAX_STEPS,
@@ -528,7 +592,8 @@ def caldera_run():
                               max_failures=C.CALDERA_MAX_CONSECUTIVE_FAILURES,
                               rl_chooser=rl_chooser,
                               experience_recorder=experience_recorder,
-                              llm_api=None)  # Layer 3 API LLM: wired here when ready
+                              llm_api=None,
+                              curated_ids=_CURATED_IDS)
 
         if experience_recorder is not None and experience_recorder.transitions:
             exp_path = run_dir / 'experience.npz'
@@ -556,52 +621,52 @@ def caldera_run():
 
 
 def caldera_retrain():
-    """Fine-tune the RL agent from recorded Caldera emulation experiences (menu h).
+    """Fine-tune the RL agent from experience_merged.npz (menu h). No prompts — runs immediately.
 
-    Scans runs/caldera/*/experience.npz for experience files, loads the general
-    checkpoint, runs gradient steps, and saves a new versioned checkpoint.
+    Always trains from experience_merged.npz (which auto-accumulates after every run).
+    Replaces general_seed42_ft1.pt in-place and deletes any older ft checkpoints.
+    GENERAL_CKPT is updated in this session so menu g picks it up immediately.
     """
+    global GENERAL_CKPT
     from red.caldera.retrain import retrain_from_checkpoint
 
-    run_root = ROOT / 'runs' / 'caldera'
-    exp_files = sorted(run_root.glob('*/experience.npz'))
-    if not exp_files:
-        print('No experience.npz files in runs/caldera/*/. Run one autonomous operation (g) first.')
+    merged_path = ROOT / 'runs' / 'experience_merged.npz'
+    if not merged_path.exists():
+        print('No experience_merged.npz found. Run one autonomous operation (g) first.')
         return
 
-    print(f'Found {len(exp_files)} experience file(s):')
-    for p in exp_files:
-        print(f'  {p.relative_to(ROOT)}')
+    import numpy as np
+    n_trans = np.load(merged_path)['feature'].shape[0]
+    print(f'experience_merged.npz: {n_trans} transitions')
 
-    if not GENERAL_CKPT.exists():
-        print(f'Checkpoint not found: {GENERAL_CKPT.relative_to(ROOT)}.')
-        print('Train the RL agent in simulation first (run red.train or the CAGE-4 pipeline).')
+    base_ckpt = (CKPT_DIR / 'general_v2_seed42_ep500.pt'
+                 if (CKPT_DIR / 'general_v2_seed42_ep500.pt').exists()
+                 else CKPT_DIR / 'hierarchical_stage0_ep500.pt')
+    if not base_ckpt.exists():
+        print(f'Base checkpoint not found ({base_ckpt.name}). Train in simulation first.')
         return
 
-    # Build a new versioned checkpoint name.
-    existing = sorted(CKPT_DIR.glob('general_seed42_ft*.pt'))
-    next_ver = len(existing) + 1
-    out_path = CKPT_DIR / f'general_seed42_ft{next_ver}.pt'
+    out_path = CKPT_DIR / 'general_seed42_ft1.pt'
 
-    steps_text = input('How many gradient steps? (Enter = 500): ').strip()
-    n_steps = int(steps_text) if steps_text.isdigit() and int(steps_text) > 0 else 500
+    print(f'Source : {base_ckpt.name}')
+    print(f'Output : {out_path.name}  (will overwrite if exists)')
+    print(f'Steps  : 500')
 
-    print(f'\nSource checkpoint : {GENERAL_CKPT.name}')
-    print(f'Output checkpoint : {out_path.name}')
-    print(f'Gradient steps    : {n_steps}')
-    if input('Run fine-tuning? (1 = yes, Enter = cancel): ').strip() != '1':
-        print('Cancelled.')
-        return
+    # Remove existing ft checkpoint so retrain_from_checkpoint can write cleanly.
+    if out_path.exists():
+        out_path.unlink()
 
     try:
-        saved = retrain_from_checkpoint(GENERAL_CKPT, exp_files, out_path, n_steps=n_steps)
+        saved = retrain_from_checkpoint(base_ckpt, [merged_path], out_path, n_steps=500)
         if saved is None:
-            print('Nothing saved: not enough experience for one gradient step (see messages above).')
+            print('Nothing saved: not enough transitions for one gradient step.')
             return
-        print(f'\nNew checkpoint: {out_path}')
-        print('To use it in menu g, update GENERAL_CKPT in run_menu.py.')
-    except FileExistsError:
-        print(f'File already exists: {out_path}. Delete it first or use a different name.')
+        # Delete any stale ft2, ft3, … that might exist from old runs.
+        for stale in sorted(CKPT_DIR.glob('general_seed42_ft[2-9]*.pt')):
+            stale.unlink()
+            print(f'Deleted stale checkpoint: {stale.name}')
+        GENERAL_CKPT = out_path
+        print(f'\nDone. {out_path.name} saved — menu g now uses this checkpoint.')
     except Exception as exc:
         print(f'Fine-tuning failed: {type(exc).__name__}: {exc}')
 

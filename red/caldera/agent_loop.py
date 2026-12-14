@@ -109,15 +109,20 @@ def _is_control(link, command):
     return any(word in name for word in CONTROL_NAMES) or bool(CONTROL_COMMAND.search(command))
 
 
-def offered_links(links, blocked=frozenset(), tactic_whitelist=None):
+def offered_links(links, blocked=frozenset(), tactic_whitelist=None, curated_ids=None):
     """The links the planner may see. See the list at the top of this module for what is left out.
 
     tactic_whitelist: when given, only links whose canonical ATT&CK tactic is in the set are
     offered.  Links whose tactic does not map (tactic_class returns None) are always allowed so
     that unclassified abilities are never silently dropped.
+    curated_ids: when given (a frozenset of ability_id strings built from local YAML files),
+    only links whose ability_id is in the set are offered.  This keeps the LLM/RL pool focused
+    on relevant ATT&CK abilities and prevents Caldera plugin noise from reaching the planner.
     """
     out = []
     for link in links:
+        if curated_ids is not None and link.ability_id not in curated_ids:
+            continue
         if forbidden_reason({'name': link.name, 'tactic': link.tactic}) is not None:
             continue
         if tactic_whitelist is not None:
@@ -194,7 +199,7 @@ def _finish(run_dir, summary):
 
 def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_steps, max_seconds=None,
                 max_failures=3, rl_chooser=None, experience_recorder=None, log=print, llm_api=None,
-                tactic_whitelist=None, hub=None, path_id=0, plan=None):
+                tactic_whitelist=None, hub=None, path_id=0, plan=None, curated_ids=None):
     objective = (objective or '').strip()
     if not objective:
         raise ValueError('the objective is empty')
@@ -235,7 +240,8 @@ def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_
             _finish(run_dir, summary)
             return summary
     summary['plan'] = plan
-    log('plan:\n' + '\n'.join(f'  {i}. {step}' for i, step in enumerate(plan, 1)))
+    if path_id == 0:
+        log('plan:\n' + '\n'.join(f'  {i}. {step}' for i, step in enumerate(plan, 1)))
     with client.operation('red-agentic') as op_id, (run_dir / 'steps.jsonl').open('x', encoding='utf-8') as steps:
         summary['operation_id'] = op_id
         for step in range(1, max_steps + 1):
@@ -249,7 +255,7 @@ def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_
                 summary['stop'] = 'operation_finished'
                 break
             links = memory.mask(offered_links(client.get_all_candidates(op_id, paw), frozenset(blocked),
-                                              tactic_whitelist=tactic_whitelist))
+                                              tactic_whitelist=tactic_whitelist, curated_ids=curated_ids))
             # Pull facts discovered by other parallel paths into local memory so the LLM
             # prompt (notes_text) and facts counters reflect the full shared picture.
             if hub is not None:
@@ -414,7 +420,7 @@ def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_
                 ends_run = objective_now or bool(human) or verifying
                 next_links_for_exp = [] if ends_run else shortlist(
                     memory.mask(offered_links(client.get_all_candidates(op_id, paw), frozenset(blocked),
-                                             tactic_whitelist=tactic_whitelist)),
+                                             tactic_whitelist=tactic_whitelist, curated_ids=curated_ids)),
                     objective, plan, SHORTLIST_SIZE,
                 )
                 experience_recorder.close_batch(

@@ -20,6 +20,16 @@ FORBIDDEN_TACTICS = frozenset()
 # Words that forbid an ability when they appear in its name (case-insensitive substring match).
 FORBIDDEN_NAME_WORDS = ()
 
+# Standard ATT&CK red-team tactics we care about.  Non-ATT&CK / defensive / training tactics
+# (stealth, defense-impairment, detection, hunt, training, verification, setup, response,
+# recon-ips, recon-ports, build-capabilities, reconnaissance, resource-development) are excluded
+# because they are not part of the attack chain and clutter the LLM shortlist.
+ATTACK_TACTICS = frozenset({
+    'collection', 'command-and-control', 'credential-access', 'defense-evasion',
+    'discovery', 'execution', 'exfiltration', 'impact', 'initial-access',
+    'lateral-movement', 'multiple', 'persistence', 'privilege-escalation',
+})
+
 
 def _norm_tactic(value):
     return str(value or '').strip().lower().replace('_', '-').replace(' ', '-')
@@ -138,3 +148,34 @@ def allowed_actions(profile_path, platform, allowed_tactics, index):
             continue
         allowed.append(ability_id)
     return allowed
+
+
+def build_curated_ids(caldera_root, platform='windows', tactics=None):
+    """Return a frozenset of ability IDs that are relevant for red-team use.
+
+    Scans all YAML ability files under caldera_root, keeps only abilities that:
+      • target the given platform
+      • belong to a standard ATT&CK red-team tactic (ATTACK_TACTICS by default)
+      • pass forbidden_reason() (FORBIDDEN_TACTICS / FORBIDDEN_NAME_WORDS)
+
+    Pass this frozenset to offered_links(curated_ids=...) so the LLM/RL only
+    sees a focused, objective-relevant pool instead of every ability on the server.
+
+    Returns frozenset of ability_id strings, or None if caldera_root does not exist.
+    """
+    root = Path(caldera_root)
+    if not root.exists():
+        return None
+    allowed_tactics = ATTACK_TACTICS if tactics is None else frozenset(tactics)
+    index = load_ability_index(root)
+    wanted_platform = str(platform).strip().lower()
+    curated = set()
+    for ability_id, ability in index.items():
+        if wanted_platform not in ability['platforms']:
+            continue
+        if ability['tactic'] not in allowed_tactics:
+            continue
+        if forbidden_reason(ability) is not None:
+            continue
+        curated.add(ability_id)
+    return frozenset(curated)

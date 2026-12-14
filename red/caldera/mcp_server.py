@@ -151,6 +151,15 @@ def _build_mcp_server(hub: SharedMemoryHub):
     return mcp
 
 
+def _free_port(port: int) -> None:
+    """Kill any process listening on port so a new server can bind it."""
+    import subprocess
+    try:
+        subprocess.run(['fuser', '-k', f'{port}/tcp'], capture_output=True, timeout=3)
+    except Exception:
+        pass
+
+
 def serve_mcp(hub: SharedMemoryHub, host: str = '127.0.0.1', port: int = 8765) -> threading.Thread:
     """Start the FastMCP server in a background daemon thread.
 
@@ -159,8 +168,21 @@ def serve_mcp(hub: SharedMemoryHub, host: str = '127.0.0.1', port: int = 8765) -
 
     Requires: pip install fastmcp
     """
+    import asyncio
+    import time
+
+    _free_port(port)
+    time.sleep(0.3)  # let the kernel reclaim the port before binding
+
     mcp = _build_mcp_server(hub)
-    t = threading.Thread(target=mcp.run, kwargs={'host': host, 'port': port},
-                         daemon=True, name='mcp-hub-server')
+
+    def _run():
+        try:
+            asyncio.run(mcp.run_http_async(host=host, port=port, show_banner=False))
+        except OSError as exc:
+            import sys
+            print(f'[mcp-hub] WARNING: could not bind port {port}: {exc}', file=sys.stderr)
+
+    t = threading.Thread(target=_run, daemon=True, name='mcp-hub-server')
     t.start()
     return t
