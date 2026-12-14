@@ -342,16 +342,12 @@ def _caldera_run_parallel(client, C, make_rl_chooser=None):
     print('  Path 0 (Recon)  : collection, defense-evasion, execution')
     print('  Path 1 (Pivot)  : lateral-movement, persistence, execution, credential-access')
     print('  Path 2 (Impact) : impact, privilege-escalation, credential-access')
-    print('\nPick one Caldera agent per path (they can be the same host if only one agent is live):')
-
-    agents = []
-    for i, label in enumerate(('Recon', 'Pivot', 'Impact')):
-        print(f'\nPath {i} ({label}):')
-        agent = _choose_agent(client)
-        if agent is None:
-            print('Cancelled. Nothing sent.')
-            return
-        agents.append(agent)
+    print('\nSelect the Caldera agent to use for all 3 paths:')
+    agent = _choose_agent(client)
+    if agent is None:
+        print('Cancelled. Nothing sent.')
+        return
+    agents = [agent, agent, agent]
 
     objective = _ask_objective()
     if objective is None:

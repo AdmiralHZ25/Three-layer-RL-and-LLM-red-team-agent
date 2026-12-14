@@ -194,7 +194,7 @@ def _finish(run_dir, summary):
 
 def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_steps, max_seconds=None,
                 max_failures=3, rl_chooser=None, experience_recorder=None, log=print, llm_api=None,
-                tactic_whitelist=None, hub=None, path_id=0):
+                tactic_whitelist=None, hub=None, path_id=0, plan=None):
     objective = (objective or '').strip()
     if not objective:
         raise ValueError('the objective is empty')
@@ -225,15 +225,15 @@ def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_
     consecutive = 0
     blocked = set()   # families of abilities that this run has learned not to offer (see ATOMIC_MISSING)
     pending_check = False   # the planner claimed the objective but the output did not show it
-    # The plan comes first, before any operation is created. If the planner gives no plan, nothing is sent.
-    kind, plan, plan_reply, plan_err = _ask_plan(llm, build_plan_prompt(objective))
-    if kind == 'plan' and len(plan) < 2:
-        # One step is rarely enough for a whole objective. Ask once more; the second answer is used either way.
+    # Plan: use a pre-computed shared plan (parallel mode) or generate one now (single-path mode).
+    if plan is None:
         kind, plan, plan_reply, plan_err = _ask_plan(llm, build_plan_prompt(objective))
-    if kind != 'plan':
-        summary['stop'] = _refusal('plan', plan_err, plan_reply)
-        _finish(run_dir, summary)
-        return summary
+        if kind == 'plan' and len(plan) < 2:
+            kind, plan, plan_reply, plan_err = _ask_plan(llm, build_plan_prompt(objective))
+        if kind != 'plan':
+            summary['stop'] = _refusal('plan', plan_err, plan_reply)
+            _finish(run_dir, summary)
+            return summary
     summary['plan'] = plan
     log('plan:\n' + '\n'.join(f'  {i}. {step}' for i, step in enumerate(plan, 1)))
     with client.operation('red-agentic') as op_id, (run_dir / 'steps.jsonl').open('x', encoding='utf-8') as steps:

@@ -18,6 +18,7 @@ from pathlib import Path
 
 from red.caldera.agent_loop import run_agentic
 from red.caldera.mcp_server import SharedMemoryHub
+from red.caldera.planner import PLAN_MAX_TOKENS, build_plan_prompt, parse_plan
 
 
 def run_multi_agentic(make_client, llm, tasks, lab_hosts, base_run_dir, stop_file, max_steps,
@@ -52,12 +53,29 @@ def run_multi_agentic(make_client, llm, tasks, lab_hosts, base_run_dir, stop_fil
     if hub is None:
         hub = SharedMemoryHub()
 
+    # Coordinator generates ONE plan before spawning parallel paths (Figure 6 architecture).
+    coordinator_plan = None
+    if len(tasks) > 1:
+        objective = tasks[0][0]
+        log('[coordinator] generating shared plan …')
+        res = llm.complete(build_plan_prompt(objective), num_predict=PLAN_MAX_TOKENS)
+        if res.ok:
+            steps = parse_plan(res.text)
+            if steps and len(steps) >= 2:
+                coordinator_plan = steps
+                log('[coordinator] plan:\n' + '\n'.join(f'  {i}. {s}' for i, s in enumerate(steps, 1)))
+            else:
+                log('[coordinator] plan parse failed; each path will generate its own plan')
+        else:
+            log(f'[coordinator] plan LLM error: {res.error}; each path will generate its own plan')
+
     def one(i, objective, paw):
         whitelist = tactic_assignments[i] if tactic_assignments is not None else None
         return run_one(make_client(), llm, objective, paw, lab_hosts, base / f'path_{i}', stop_file,
                        max_steps, max_seconds=max_seconds, max_failures=max_failures,
                        rl_chooser=(make_rl_chooser() if make_rl_chooser else None), log=log,
-                       llm_api=llm_api, tactic_whitelist=whitelist, hub=hub, path_id=i)
+                       llm_api=llm_api, tactic_whitelist=whitelist, hub=hub, path_id=i,
+                       plan=coordinator_plan)
 
     started = time.monotonic()
     summaries = [None] * len(tasks)
