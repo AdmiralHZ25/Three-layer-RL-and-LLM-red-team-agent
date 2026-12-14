@@ -109,12 +109,21 @@ def _is_control(link, command):
     return any(word in name for word in CONTROL_NAMES) or bool(CONTROL_COMMAND.search(command))
 
 
-def offered_links(links, blocked=frozenset()):
-    """The links the planner may see. See the list at the top of this module for what is left out."""
+def offered_links(links, blocked=frozenset(), tactic_whitelist=None):
+    """The links the planner may see. See the list at the top of this module for what is left out.
+
+    tactic_whitelist: when given, only links whose canonical ATT&CK tactic is in the set are
+    offered.  Links whose tactic does not map (tactic_class returns None) are always allowed so
+    that unclassified abilities are never silently dropped.
+    """
     out = []
     for link in links:
         if forbidden_reason({'name': link.name, 'tactic': link.tactic}) is not None:
             continue
+        if tactic_whitelist is not None:
+            canonical = tactic_class(link.tactic)
+            if canonical is not None and canonical not in tactic_whitelist:
+                continue
         command = _plain(link.command)
         if PLACEHOLDER in command or _is_control(link, command):
             continue
@@ -184,7 +193,8 @@ def _finish(run_dir, summary):
 
 
 def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_steps, max_seconds=None,
-                max_failures=3, rl_chooser=None, experience_recorder=None, log=print, llm_api=None):
+                max_failures=3, rl_chooser=None, experience_recorder=None, log=print, llm_api=None,
+                tactic_whitelist=None):
     objective = (objective or '').strip()
     if not objective:
         raise ValueError('the objective is empty')
@@ -238,7 +248,8 @@ def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_
             if client.is_done(op_id):
                 summary['stop'] = 'operation_finished'
                 break
-            links = memory.mask(offered_links(client.get_all_candidates(op_id, paw), frozenset(blocked)))
+            links = memory.mask(offered_links(client.get_all_candidates(op_id, paw), frozenset(blocked),
+                                              tactic_whitelist=tactic_whitelist))
             verifying = pending_check
             if verifying:
                 # A claim was made but the output does not show it: this step may only check, never change the VM.
@@ -393,7 +404,8 @@ def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_
                 objective_now = bool(check and check['verified'])
                 ends_run = objective_now or bool(human) or verifying
                 next_links_for_exp = [] if ends_run else shortlist(
-                    memory.mask(offered_links(client.get_all_candidates(op_id, paw), frozenset(blocked))),
+                    memory.mask(offered_links(client.get_all_candidates(op_id, paw), frozenset(blocked),
+                                             tactic_whitelist=tactic_whitelist)),
                     objective, plan, SHORTLIST_SIZE,
                 )
                 experience_recorder.close_batch(

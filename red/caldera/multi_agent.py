@@ -17,27 +17,36 @@ from red.caldera.agent_loop import run_agentic
 
 def run_multi_agentic(make_client, llm, tasks, lab_hosts, base_run_dir, stop_file, max_steps,
                       max_seconds=None, max_failures=3, make_rl_chooser=None, log=print, llm_api=None,
-                      run_one=run_agentic):
+                      tactic_assignments=None, run_one=run_agentic):
     """Run one path-agent per task concurrently; the first to reach the objective stops the rest.
 
-    tasks           : list of (objective, paw) -- one parallel path each.
-    make_client     : callable() -> a fresh Caldera client, one per path (thread isolation).
-    stop_file       : shared across all paths; touched when a path wins so the others stop at their next step.
-    make_rl_chooser : optional callable() -> a fresh rl_chooser per path (None = LLM-only paths).
-    run_one         : the path-agent function (default run_agentic); injectable for tests.
+    tasks              : list of (objective, paw) -- one parallel path each.
+    make_client        : callable() -> a fresh Caldera client, one per path (thread isolation).
+    stop_file          : shared across all paths; touched when a path wins so the others stop.
+    make_rl_chooser    : optional callable() -> a fresh rl_chooser per path (None = LLM-only).
+    tactic_assignments : optional list[frozenset|None], one entry per task.  When given, path i
+                         only sees links whose canonical ATT&CK tactic is in tactic_assignments[i]
+                         (None = no filter, the path sees all tactics as before).  Use this to
+                         partition the tactic space so parallel paths explore disjoint domains
+                         (Recon / Pivot / Impact) instead of duplicating work.
+    run_one            : the path-agent function (default run_agentic); injectable for tests.
     Returns {'winner': index or None, 'elapsed_s': float, 'summaries': [per-path summary]}.
     """
     tasks = list(tasks)
     if not tasks:
         raise ValueError('tasks is empty')
+    if tactic_assignments is not None and len(tactic_assignments) != len(tasks):
+        raise ValueError('tactic_assignments must have one entry per task')
     base = Path(base_run_dir)
     base.mkdir(parents=True, exist_ok=False)
     stop_file = Path(stop_file)
 
     def one(i, objective, paw):
+        whitelist = tactic_assignments[i] if tactic_assignments is not None else None
         return run_one(make_client(), llm, objective, paw, lab_hosts, base / f'path_{i}', stop_file,
                        max_steps, max_seconds=max_seconds, max_failures=max_failures,
-                       rl_chooser=(make_rl_chooser() if make_rl_chooser else None), log=log, llm_api=llm_api)
+                       rl_chooser=(make_rl_chooser() if make_rl_chooser else None), log=log,
+                       llm_api=llm_api, tactic_whitelist=whitelist)
 
     started = time.monotonic()
     summaries = [None] * len(tasks)

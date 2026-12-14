@@ -321,6 +321,111 @@ def _load_rl_chooser():
         return None
 
 
+def _caldera_run_parallel(client, C):
+    """Mode 3: 3 parallel paths with tactic-domain partition (Recon / Pivot / Impact).
+
+    Each path gets its own Caldera agent (paw) so their operations do not conflict.
+    All 3 paths share one stop_file: whichever path first reaches the objective
+    touches the file and the others stop at their next step.
+
+    For best performance set OLLAMA_NUM_PARALLEL=3 before starting Ollama so the
+    model can serve all 3 paths concurrently:
+        OLLAMA_NUM_PARALLEL=3 ollama serve
+    """
+    from red.caldera.client import CalderaClient, CalderaError
+    from red.caldera.multi_agent import run_multi_agentic
+    from red.caldera.mcp_server import SharedMemoryHub, DEFAULT_ASSIGNMENTS
+    from red.llm import make_llm
+
+    print('\n=== PARALLEL PATHS: 3 concurrent tactic-domain agents ===')
+    print('Tactic domains:')
+    print('  Path 0 (Recon)  : collection, defense-evasion, execution')
+    print('  Path 1 (Pivot)  : lateral-movement, persistence, execution, credential-access')
+    print('  Path 2 (Impact) : impact, privilege-escalation, credential-access')
+    print('\nNote: set OLLAMA_NUM_PARALLEL=3 before starting Ollama for true parallelism.')
+    print('\nPick one Caldera agent per path (they can be the same host if only one agent is live):')
+
+    agents = []
+    for i, label in enumerate(('Recon', 'Pivot', 'Impact')):
+        print(f'\nPath {i} ({label}):')
+        agent = _choose_agent(client)
+        if agent is None:
+            print('Cancelled. Nothing sent.')
+            return
+        agents.append(agent)
+
+    objective = _ask_objective()
+    if objective is None:
+        print('Cancelled. Nothing sent.')
+        return
+
+    run_root = ROOT / 'runs' / 'caldera'
+    stop_file = run_root / 'STOP'
+    run_dir = run_root / ('parallel_' + datetime.now().strftime('%Y%m%d-%H%M%S'))
+    llm = make_llm()
+
+    blocked_tactics = ', '.join(sorted(C.FORBIDDEN_TACTICS if hasattr(C, 'FORBIDDEN_TACTICS') else [])) or 'none'
+    print('\nSummary')
+    for i, (agent, domain) in enumerate(zip(agents, ('Recon', 'Pivot', 'Impact'))):
+        print(f"  path {i} ({domain:<6}) : {agent['host']}   (paw {agent['paw']})")
+    print(f'  objective : {objective}')
+    print(f"  limits    : {C.CALDERA_RUN_MAX_STEPS} steps per path, {int(C.CALDERA_RUN_MAX_SECONDS)} seconds, "
+          f'stop after {C.CALDERA_MAX_CONSECUTIVE_FAILURES} consecutive failures')
+    print(f"  stop file : create file {stop_file}")
+    print('Paths run in parallel. First to reach the objective wins and stops the rest.')
+    if input('Type 1 to run, Enter to cancel: ').strip() != '1':
+        print('Cancelled. Nothing sent.')
+        return
+
+    # Build tasks: same objective for every path; each uses a different paw and tactic whitelist.
+    tasks = [(objective, agent['paw']) for agent in agents]
+    lab_hosts = tuple({agent['host'] for agent in agents})
+
+    # Shared memory hub (in-process, always available; MCP HTTP server optional).
+    hub = SharedMemoryHub()
+    # Uncomment to expose hub tools to an external LLM via MCP HTTP:
+    # from red.caldera.mcp_server import serve_mcp; serve_mcp(hub)
+
+    # Remove a stale STOP file from a previous run so the new run is not immediately halted.
+    if stop_file.exists():
+        stop_file.unlink()
+
+    def make_client():
+        from red.caldera.client import CalderaClient
+        return CalderaClient()
+
+    print('\nStarting parallel paths. Steps from all paths are printed below.')
+    result = run_multi_agentic(
+        make_client=make_client,
+        llm=llm,
+        tasks=tasks,
+        lab_hosts=lab_hosts,
+        base_run_dir=run_dir,
+        stop_file=stop_file,
+        max_steps=C.CALDERA_RUN_MAX_STEPS,
+        max_seconds=C.CALDERA_RUN_MAX_SECONDS,
+        max_failures=C.CALDERA_MAX_CONSECUTIVE_FAILURES,
+        tactic_assignments=list(DEFAULT_ASSIGNMENTS),
+    )
+
+    winner = result['winner']
+    elapsed = result['elapsed_s']
+    print(f'\nParallel run finished in {elapsed:.1f}s.')
+    if winner is not None:
+        w = result['summaries'][winner]
+        domain = ('Recon', 'Pivot', 'Impact')[winner]
+        print(f'Winner: Path {winner} ({domain}) — evidence: {w.get("evidence")}')
+    else:
+        print('No path reached the objective.')
+    for i, (s, domain) in enumerate(zip(result['summaries'], ('Recon', 'Pivot', 'Impact'))):
+        if s is None:
+            continue
+        status = 'REACHED' if s.get('objective_reached') else s.get('stop', 'unknown')
+        print(f'  Path {i} ({domain:<6}): steps_sent={s.get("steps_sent", 0)}  stop={status}')
+    print(f'Logs: {run_dir}')
+    print(f'Shared facts pool: {hub.status()["facts_count"]} entries.')
+
+
 def caldera_run():
     """Agentic operation. The person chooses the agent and writes the objective. The LLM plans and chooses each step
     from what the server offers, inside the scope. One confirmation (1) starts the run. Nothing is asked during the run."""
@@ -346,10 +451,11 @@ def caldera_run():
         return
 
     print('\nAction selection mode:')
-    print('  1. LLM only  — Ollama plans and picks every step')
-    print('  2. RL + LLM  — RL picks one action when confident (gate passes); otherwise the LLM picks '
-          'one action that must be approved by at least half of the RL heads')
+    print('  1. LLM only        — Ollama plans and picks every step (single path)')
+    print('  2. RL + LLM        — RL picks when confident, LLM fallback (single path)')
+    print('  3. Parallel paths  — 3 concurrent paths: Recon / Pivot / Impact tactic domains')
     mode_input = input('Mode (Enter = 1): ').strip() or '1'
+    use_parallel = mode_input == '3'
     use_rl = mode_input == '2'
     rl_chooser = _load_rl_chooser() if use_rl else None
     if use_rl and rl_chooser is None:
@@ -357,6 +463,12 @@ def caldera_run():
 
     client = CalderaClient()
     try:
+        # Mode 3: parallel paths — each path needs its own agent (paw).
+        # Paths share the same Caldera server; each creates its own operation.
+        if use_parallel:
+            _caldera_run_parallel(client, C)
+            return
+
         agent = _choose_agent(client)
         if agent is None:
             print('Cancelled. Nothing sent.')
