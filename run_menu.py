@@ -334,7 +334,7 @@ def _caldera_run_parallel(client, C):
     """
     from red.caldera.client import CalderaClient, CalderaError
     from red.caldera.multi_agent import run_multi_agentic
-    from red.caldera.mcp_server import SharedMemoryHub, DEFAULT_ASSIGNMENTS
+    from red.caldera.mcp_server import SharedMemoryHub, DEFAULT_ASSIGNMENTS, serve_mcp
     from red.llm import make_llm
 
     print('\n=== PARALLEL PATHS: 3 concurrent tactic-domain agents ===')
@@ -381,10 +381,14 @@ def _caldera_run_parallel(client, C):
     tasks = [(objective, agent['paw']) for agent in agents]
     lab_hosts = tuple({agent['host'] for agent in agents})
 
-    # Shared memory hub (in-process, always available; MCP HTTP server optional).
+    # Shared memory hub — created here so we can optionally start the FastMCP HTTP server on it
+    # before the run begins (useful when an external LLM should call tools via MCP protocol).
     hub = SharedMemoryHub()
-    # Uncomment to expose hub tools to an external LLM via MCP HTTP:
-    # from red.caldera.mcp_server import serve_mcp; serve_mcp(hub)
+    use_mcp_server = input('Start MCP HTTP server for hub tools? (y = yes, Enter = no): ').strip().lower() == 'y'
+    if use_mcp_server:
+        serve_mcp(hub)
+        print('MCP server started at http://127.0.0.1:8765  (tools: shared_memory_read/write, '
+              'set_stop_signal, get_stop_signal, list_tactic_domains)')
 
     # Remove a stale STOP file from a previous run so the new run is not immediately halted.
     if stop_file.exists():
@@ -406,10 +410,12 @@ def _caldera_run_parallel(client, C):
         max_seconds=C.CALDERA_RUN_MAX_SECONDS,
         max_failures=C.CALDERA_MAX_CONSECUTIVE_FAILURES,
         tactic_assignments=list(DEFAULT_ASSIGNMENTS),
+        hub=hub,
     )
 
     winner = result['winner']
     elapsed = result['elapsed_s']
+    hub_final = result['hub']
     print(f'\nParallel run finished in {elapsed:.1f}s.')
     if winner is not None:
         w = result['summaries'][winner]
@@ -422,8 +428,10 @@ def _caldera_run_parallel(client, C):
             continue
         status = 'REACHED' if s.get('objective_reached') else s.get('stop', 'unknown')
         print(f'  Path {i} ({domain:<6}): steps_sent={s.get("steps_sent", 0)}  stop={status}')
+    hub_status = hub_final.status()
     print(f'Logs: {run_dir}')
-    print(f'Shared facts pool: {hub.status()["facts_count"]} entries.')
+    print(f'Shared facts pool: {hub_status["facts_count"]} entries  '
+          f'(winner path: {hub_status["winner"]})')
 
 
 def caldera_run():

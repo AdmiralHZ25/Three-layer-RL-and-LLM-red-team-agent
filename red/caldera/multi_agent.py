@@ -7,17 +7,22 @@ when a path reaches the objective the coordinator touches it, so the other paths
 Give each path its own Caldera client via make_client() so the paths do not share HTTP/operation state across
 threads. The LLM client is shared (OllamaClient holds only config and calls urllib per request, so it is safe to
 share); pass make_rl_chooser when the RL model must be per-path instead of shared.
+
+The optional SharedMemoryHub (mcp_server.py) lets paths share discovered facts in real time: each path writes
+its facts after every step, and reads the hub at the start of the next step so the LLM prompt reflects
+intelligence found by all concurrent paths.
 """
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from red.caldera.agent_loop import run_agentic
+from red.caldera.mcp_server import SharedMemoryHub
 
 
 def run_multi_agentic(make_client, llm, tasks, lab_hosts, base_run_dir, stop_file, max_steps,
                       max_seconds=None, max_failures=3, make_rl_chooser=None, log=print, llm_api=None,
-                      tactic_assignments=None, run_one=run_agentic):
+                      tactic_assignments=None, hub=None, run_one=run_agentic):
     """Run one path-agent per task concurrently; the first to reach the objective stops the rest.
 
     tasks              : list of (objective, paw) -- one parallel path each.
@@ -29,8 +34,12 @@ def run_multi_agentic(make_client, llm, tasks, lab_hosts, base_run_dir, stop_fil
                          (None = no filter, the path sees all tactics as before).  Use this to
                          partition the tactic space so parallel paths explore disjoint domains
                          (Recon / Pivot / Impact) instead of duplicating work.
+    hub                : optional SharedMemoryHub for sharing discovered facts across paths in
+                         real time.  When None a new hub is created automatically.  Pass an
+                         existing hub when you want to start the FastMCP HTTP server on it before
+                         calling this function (see mcp_server.serve_mcp).
     run_one            : the path-agent function (default run_agentic); injectable for tests.
-    Returns {'winner': index or None, 'elapsed_s': float, 'summaries': [per-path summary]}.
+    Returns {'winner': index|None, 'elapsed_s': float, 'summaries': [...], 'hub': SharedMemoryHub}.
     """
     tasks = list(tasks)
     if not tasks:
@@ -40,13 +49,15 @@ def run_multi_agentic(make_client, llm, tasks, lab_hosts, base_run_dir, stop_fil
     base = Path(base_run_dir)
     base.mkdir(parents=True, exist_ok=False)
     stop_file = Path(stop_file)
+    if hub is None:
+        hub = SharedMemoryHub()
 
     def one(i, objective, paw):
         whitelist = tactic_assignments[i] if tactic_assignments is not None else None
         return run_one(make_client(), llm, objective, paw, lab_hosts, base / f'path_{i}', stop_file,
                        max_steps, max_seconds=max_seconds, max_failures=max_failures,
                        rl_chooser=(make_rl_chooser() if make_rl_chooser else None), log=log,
-                       llm_api=llm_api, tactic_whitelist=whitelist)
+                       llm_api=llm_api, tactic_whitelist=whitelist, hub=hub, path_id=i)
 
     started = time.monotonic()
     summaries = [None] * len(tasks)
@@ -64,4 +75,5 @@ def run_multi_agentic(make_client, llm, tasks, lab_hosts, base_run_dir, stop_fil
             if winner is None and summaries[i].get('objective_reached'):
                 winner = i
                 stop_file.touch()   # the other paths stop at their next step (each step checks stop_file)
-    return {'winner': winner, 'elapsed_s': round(time.monotonic() - started, 2), 'summaries': summaries}
+    return {'winner': winner, 'elapsed_s': round(time.monotonic() - started, 2),
+            'summaries': summaries, 'hub': hub}

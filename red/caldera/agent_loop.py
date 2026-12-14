@@ -194,7 +194,7 @@ def _finish(run_dir, summary):
 
 def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_steps, max_seconds=None,
                 max_failures=3, rl_chooser=None, experience_recorder=None, log=print, llm_api=None,
-                tactic_whitelist=None):
+                tactic_whitelist=None, hub=None, path_id=0):
     objective = (objective or '').strip()
     if not objective:
         raise ValueError('the objective is empty')
@@ -250,6 +250,10 @@ def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_
                 break
             links = memory.mask(offered_links(client.get_all_candidates(op_id, paw), frozenset(blocked),
                                               tactic_whitelist=tactic_whitelist))
+            # Pull facts discovered by other parallel paths into local memory so the LLM
+            # prompt (notes_text) and facts counters reflect the full shared picture.
+            if hub is not None:
+                memory.add_facts((f['kind'], f['value']) for f in hub.read_all())
             verifying = pending_check
             if verifying:
                 # A claim was made but the output does not show it: this step may only check, never change the VM.
@@ -379,6 +383,11 @@ def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_
                 facts_before = len(memory.facts)
                 memory.add_facts(_new_facts(extract_facts(raw), own_hosts))
                 facts_gained.append(len(memory.facts) - facts_before)
+                # Publish all locally known facts to the shared hub so other paths benefit.
+                # hub.write() deduplicates by (kind, value), so re-writing old facts is safe.
+                if hub is not None:
+                    for kind, value in memory.facts:
+                        hub.write(kind, value, path_id)
                 if ATOMIC_MISSING in (raw or '') and 'atomic' not in blocked:
                     # Learned from the output, not chosen by a person: the Atomic module is missing on the VM, so no
                     # ability that needs it is offered again in this run.
