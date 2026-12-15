@@ -105,12 +105,12 @@ details .inner{font-size:12.5px;line-height:1.6;color:var(--text-muted);margin-t
       <span class="ref">planner.build_plan_prompt(facts=...)</span>
     </div>
     <div class="card neutral">
-      <h3>Tactic domains <span style="font-weight:400;color:var(--text-faint)">(parallel only)</span></h3>
-      <p>3 paths split the ATT&amp;CK tactics: Recon / Pivot / Impact.</p>
+      <h3>Tactic domains</h3>
+      <p>The standard shape of a run: 3 concurrent paths, one per domain -- Recon / Pivot / Impact.</p>
       <span class="ref">mcp_server.TACTIC_DOMAINS</span>
     </div>
   </div>
-  <p class="merge-note">single-path gets the same probe-then-plan treatment, as a fair timing baseline against parallel -- not an either/or the agent picks between</p>
+  <p class="merge-note">multi-RL + multi-agent LLM in parallel is how this agent runs, full stop -- single-path is a benchmark only (no domain split, times itself against parallel), never a mode the agent chooses between</p>
 
   <div class="section-label">per step (every path, every tick)</div>
 
