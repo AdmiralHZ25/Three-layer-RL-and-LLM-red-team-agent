@@ -376,6 +376,7 @@ def _caldera_run_parallel(client, C, make_rl_chooser=None):
     from red.caldera.client import CalderaClient, CalderaError
     from red.caldera.multi_agent import run_multi_agentic
     from red.caldera.mcp_server import SharedMemoryHub, DEFAULT_ASSIGNMENTS, serve_mcp
+    from red.caldera.action_scope import FORBIDDEN_NAME_WORDS, FORBIDDEN_TACTICS
     from red.llm import make_llm
 
     mode_label = f'RL + LLM — parallel (Recon/Pivot/Impact)' if make_rl_chooser else f'LLM only — parallel (Recon/Pivot/Impact)'
@@ -407,7 +408,6 @@ def _caldera_run_parallel(client, C, make_rl_chooser=None):
     run_dir = run_root / ('parallel_' + datetime.now().strftime('%Y%m%d-%H%M%S'))
     llm = make_llm()
 
-    blocked_tactics = ', '.join(sorted(C.FORBIDDEN_TACTICS if hasattr(C, 'FORBIDDEN_TACTICS') else [])) or 'none'
     print('\nSummary')
     for i, (agent, domain) in enumerate(zip(agents, ('Recon', 'Pivot', 'Impact'))):
         print(f"  path {i} ({domain:<6}) : {agent['host']}   (paw {agent['paw']})")
@@ -416,7 +416,10 @@ def _caldera_run_parallel(client, C, make_rl_chooser=None):
     priv = agents[0].get('privilege')
     print(f"  privilege : {priv or 'unknown'}" + ('  (Elevated-only abilities are hidden)' if priv != 'Elevated' else ''))
     print(f"  limits    : {C.CALDERA_RUN_MAX_STEPS} steps per path, {int(C.CALDERA_RUN_MAX_SECONDS)} seconds, "
-          f'stop after {C.CALDERA_MAX_CONSECUTIVE_FAILURES} consecutive failures')
+          f'stop after {C.CALDERA_MAX_CONSECUTIVE_FAILURES} consecutive failures   (from config)')
+    blocked_tactics = ', '.join(sorted(FORBIDDEN_TACTICS)) or 'none'
+    blocked_words = ', '.join(FORBIDDEN_NAME_WORDS) or 'none'
+    print(f"  scope     : blocked tactics: {blocked_tactics}; blocked name words: {blocked_words}")
     print(f"  stop file : create file {stop_file}")
     print('Paths run in parallel. First to reach the objective wins and stops the rest.')
     if input('Type 1 to run, Enter to cancel: ').strip() != '1':
