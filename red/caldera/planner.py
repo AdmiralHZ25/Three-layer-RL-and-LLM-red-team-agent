@@ -73,17 +73,28 @@ def plan_text(plan):
     return 'Plan (made at the start):\n' + '\n'.join(f'{i}. {step}' for i, step in enumerate(plan, 1))
 
 
-def build_plan_prompt(objective):
-    return '\n'.join([
+def build_plan_prompt(objective, facts=None):
+    """facts: recon facts already found (e.g. from a probe pass before this plan is written), same shape as
+    notes_text() takes. When given, the plan is grounded in what is actually on the target instead of written
+    blind from the objective text alone."""
+    lines = [
         ROLE,
         f'Mission objective (set by the operator): {objective}',
+    ]
+    notes = notes_text(facts) if facts else ''
+    if notes:
+        lines.append(notes)
+        lines.append('Write the plan from these facts: name the real hosts, users or services found above where '
+                      'they are relevant, instead of generic steps.')
+    lines += [
         'Write a short plan in 2 to 5 steps, in plain language, from the initial state to the objective achieved.',
         'If there is an alternative when a step fails, write it after the step: | alternative: <other way>',
         'Write the plan only, without choosing actions. Exact format:',
         'PLAN:',
         '1. <step> | alternative: <other way>',
         '2. <step>',
-    ])
+    ]
+    return '\n'.join(lines)
 
 
 def parse_plan(text):

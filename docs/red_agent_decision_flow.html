@@ -1,0 +1,205 @@
+<!-- Layout: a vertical pipeline of stage cards; the RL/LLM decision renders as two columns that split under the Confidence Gate and merge back into one column below it -->
+<title>RED_AGENT decision flow</title>
+<style>
+:root{
+  --bg:#f7f6f3; --surface:#ffffff; --surface-2:#f0efe9; --border:#ddd9cf; --border-strong:#c7c2b4;
+  --text:#201f1c; --text-muted:#6b685f; --text-faint:#938f83;
+  --rl:#0f6e56; --rl-bg:#e1f5ee; --rl-text:#085041;
+  --llm:#993c1d; --llm-bg:#faece7; --llm-text:#712b13;
+  --neutral:#5f5e5a; --neutral-bg:#f1efe8; --neutral-text:#444441;
+  --danger:#a32d2d; --danger-bg:#fcebeb; --danger-text:#791f1f;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --bg:#1a1916; --surface:#242320; --surface-2:#2b2a26; --border:#3a3833; --border-strong:#4c493f;
+    --text:#ece9e1; --text-muted:#aba795; --text-faint:#847f6e;
+    --rl:#5dcaa5; --rl-bg:#0a2b23; --rl-text:#9fe1cb;
+    --llm:#f0997b; --llm-bg:#361609; --llm-text:#f5c4b3;
+    --neutral:#b4b2a9; --neutral-bg:#2b2a26; --neutral-text:#d3d1c7;
+    --danger:#f09595; --danger-bg:#3a1414; --danger-text:#f7c1c1;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#1a1916; --surface:#242320; --surface-2:#2b2a26; --border:#3a3833; --border-strong:#4c493f;
+  --text:#ece9e1; --text-muted:#aba795; --text-faint:#847f6e;
+  --rl:#5dcaa5; --rl-bg:#0a2b23; --rl-text:#9fe1cb;
+  --llm:#f0997b; --llm-bg:#361609; --llm-text:#f5c4b3;
+  --neutral:#b4b2a9; --neutral-bg:#2b2a26; --neutral-text:#d3d1c7;
+  --danger:#f09595; --danger-bg:#3a1414; --danger-text:#f7c1c1;
+  color-scheme: dark;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:'Inter',system-ui,sans-serif;padding-block:40px 64px}
+.wrap{max-width:720px;margin:0 auto;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+h1{font-family:'Space Grotesk',sans-serif;font-weight:500;font-size:26px;margin:0 0 6px;text-wrap:balance}
+.sub{color:var(--text-muted);font-size:14px;line-height:1.6;margin:0 0 28px;max-width:58ch}
+.legend{display:flex;gap:18px;flex-wrap:wrap;font-size:12px;color:var(--text-muted);margin-bottom:32px;padding:10px 14px;background:var(--surface-2);border-radius:10px;border:1px solid var(--border)}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.dot{width:9px;height:9px;border-radius:50%;display:inline-block}
+.section-label{font-family:'IBM Plex Mono',monospace;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--text-faint);margin:36px 0 10px;display:flex;align-items:center;gap:10px}
+.section-label::after{content:"";flex:1;height:1px;background:var(--border)}
+.strip{display:flex;gap:10px;flex-wrap:wrap}
+.strip .card{flex:1;min-width:180px}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:14px 16px;position:relative}
+.card.rl{border-color:var(--rl);background:var(--rl-bg)}
+.card.llm{border-color:var(--llm);background:var(--llm-bg)}
+.card.neutral{background:var(--surface-2)}
+.card.gate{border-color:var(--border-strong);border-style:dashed}
+.card h3{font-size:14px;font-weight:500;margin:0 0 4px;font-family:'Space Grotesk',sans-serif}
+.card.rl h3{color:var(--rl-text)}
+.card.llm h3{color:var(--llm-text)}
+.card p{font-size:13px;line-height:1.5;color:var(--text-muted);margin:0}
+.card.rl p{color:var(--rl-text);opacity:.85}
+.card.llm p{color:var(--llm-text);opacity:.85}
+.ref{font-family:'IBM Plex Mono',monospace;font-size:11px;color:var(--text-faint);margin-top:8px;display:block}
+details{margin-top:0}
+details summary{cursor:pointer;font-size:12px;color:var(--text-faint);margin-top:8px;list-style:none}
+details summary::-webkit-details-marker{display:none}
+details summary::before{content:"+ detail";font-family:'IBM Plex Mono',monospace}
+details[open] summary::before{content:"- detail"}
+details .inner{font-size:12.5px;line-height:1.6;color:var(--text-muted);margin-top:8px;padding-top:8px;border-top:1px solid var(--border)}
+.arrow{display:flex;justify-content:center;padding:4px 0}
+.arrow svg{display:block}
+.branch-row{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+@media (max-width:520px){.branch-row{grid-template-columns:1fr}}
+.branch-label{font-family:'IBM Plex Mono',monospace;font-size:11px;text-align:center;color:var(--text-faint);margin-bottom:6px}
+.merge-note{font-size:12px;color:var(--text-faint);text-align:center;margin:6px 0 0}
+.gate-formula{font-family:'IBM Plex Mono',monospace;font-size:12px;color:var(--text);background:var(--surface-2);border-radius:6px;padding:4px 8px;display:inline-block;margin-top:6px}
+.loopback{display:flex;align-items:center;gap:8px;margin-top:14px;font-size:12px;color:var(--text-faint);font-family:'IBM Plex Mono',monospace}
+.loopback svg{flex-shrink:0}
+.stopnote{background:var(--danger-bg);color:var(--danger-text);border-radius:8px;padding:8px 12px;font-size:12px;margin-top:6px}
+.footer-note{font-size:12.5px;color:var(--text-muted);line-height:1.6;margin-top:10px}
+</style>
+
+<div class="wrap">
+  <h1>RED_AGENT decision flow</h1>
+  <p class="sub">How one Caldera step gets decided: candidates are filtered, RL votes first, the LLM only steps in when RL is not confident, and every outcome feeds back into RL's own training.</p>
+
+  <div class="legend">
+    <span><span class="dot" style="background:var(--rl)"></span>RL decides</span>
+    <span><span class="dot" style="background:var(--llm)"></span>LLM decides</span>
+    <span><span class="dot" style="background:var(--neutral)"></span>shared / setup / training</span>
+  </div>
+
+  <div class="section-label">once per run</div>
+  <div class="strip">
+    <div class="card neutral">
+      <h3>Objective + agent</h3>
+      <p>Operator writes the objective, picks one Caldera agent (paw).</p>
+    </div>
+    <div class="card neutral">
+      <h3>Coordinator plan</h3>
+      <p>LLM writes the plan ONCE, shared by every path.</p>
+      <span class="ref">planner.build_plan_prompt()</span>
+    </div>
+    <div class="card neutral">
+      <h3>Tactic domains <span style="font-weight:400;color:var(--text-faint)">(parallel only)</span></h3>
+      <p>3 paths split the ATT&amp;CK tactics: Recon / Pivot / Impact.</p>
+      <span class="ref">mcp_server.TACTIC_DOMAINS</span>
+    </div>
+  </div>
+
+  <div class="section-label">per step (every path, every tick)</div>
+
+  <div class="card neutral">
+    <h3>Get &amp; filter candidates</h3>
+    <p>Caldera's offered links, narrowed by tactic domain, curated ability list, scope, and the agent's own privilege (Elevated-only abilities hidden on a non-elevated agent).</p>
+    <details><summary></summary><div class="inner">
+      <code>agent_loop.offered_links()</code> — drops: forbidden names/tactics, unfilled command variables, abilities outside this path's tactic domain, abilities the agent can't run unprivileged, abilities outside the curated ATT&amp;CK set.
+    </div></details>
+  </div>
+  <div class="arrow"><svg width="16" height="20"><line x1="8" y1="0" x2="8" y2="14" stroke="var(--border-strong)" stroke-width="1.5"/><path d="M2 12L8 18L14 12" fill="none" stroke="var(--border-strong)" stroke-width="1.5" stroke-linecap="round"/></svg></div>
+
+  <div class="card neutral">
+    <h3>Shortlist</h3>
+    <p>Top candidates ranked by keyword match against the objective and plan.</p>
+    <span class="ref">planner.shortlist() — top 25</span>
+  </div>
+  <div class="arrow"><svg width="16" height="20"><line x1="8" y1="0" x2="8" y2="14" stroke="var(--border-strong)" stroke-width="1.5"/><path d="M2 12L8 18L14 12" fill="none" stroke="var(--border-strong)" stroke-width="1.5" stroke-linecap="round"/></svg></div>
+
+  <div class="card rl">
+    <h3>RL votes first</h3>
+    <p>MultiRlChooser routes to whichever agent — general, or the recon/advance/impact specialist — is most confident for these candidates; it scores them with K=5 bootstrapped heads.</p>
+    <details><summary></summary><div class="inner">
+      <code>choosers.MultiRlChooser.choose()</code> — each head is a Q-value estimate trained offline (CAGE-4 simulator, now also fine-tuned on real Caldera experience). The main head's top pick is the candidate action; the other 4 heads exist only to measure how much they agree with it.
+    </div></details>
+  </div>
+  <div class="arrow"><svg width="16" height="20"><line x1="8" y1="0" x2="8" y2="14" stroke="var(--border-strong)" stroke-width="1.5"/><path d="M2 12L8 18L14 12" fill="none" stroke="var(--border-strong)" stroke-width="1.5" stroke-linecap="round"/></svg></div>
+
+  <div class="card gate">
+    <h3>Confidence gate</h3>
+    <p>Do the 5 heads agree enough, and tightly enough, to trust RL alone?</p>
+    <span class="gate-formula">tau &ge; 0.85 (agreement)  AND  sigma &le; 0.8 (spread)</span>
+    <details><summary></summary><div class="inner">
+      <code>agents.confidence.ConfidenceGate</code> — tau = fraction of the 5 heads whose own top pick matches the main head's; sigma = how spread out the heads' Q-values are for that pick. Both thresholds were locked from simulator runs (<span class="ref" style="margin:0">configs/gate_lock_2026-11-18.json</span>), not yet from live Caldera data.
+    </div></details>
+  </div>
+
+  <div class="branch-row" style="margin-top:14px">
+    <div>
+      <div class="branch-label">tau &amp; sigma pass</div>
+      <div class="card rl">
+        <h3>RL acts alone</h3>
+        <p>The RL pick is the step's action. The LLM is never asked this step.</p>
+      </div>
+    </div>
+    <div>
+      <div class="branch-label">gate defers</div>
+      <div class="card llm">
+        <h3>LLM decides</h3>
+        <p>Qwen3-red (Ollama) reads the objective, plan, facts and history, and picks up to 3 candidates from the shortlist.</p>
+        <span class="ref">planner.build_choice_prompt() → ollama.py</span>
+      </div>
+      <div class="arrow"><svg width="16" height="20"><line x1="8" y1="0" x2="8" y2="14" stroke="var(--llm)" stroke-width="1.5"/><path d="M2 12L8 18L14 12" fill="none" stroke="var(--llm)" stroke-width="1.5" stroke-linecap="round"/></svg></div>
+      <div class="card llm">
+        <h3>Acceptance gate</h3>
+        <p>Each LLM pick is screened: is its target in scope, and would at least half the RL heads agree with its tactic? Rejected ones are dropped, not sent.</p>
+        <span class="ref">agent_loop._sendable_verdict() / choosers.vote()</span>
+      </div>
+    </div>
+  </div>
+  <p class="merge-note">both branches rejoin here</p>
+
+  <div class="arrow"><svg width="16" height="20"><line x1="8" y1="0" x2="8" y2="14" stroke="var(--border-strong)" stroke-width="1.5"/><path d="M2 12L8 18L14 12" fill="none" stroke="var(--border-strong)" stroke-width="1.5" stroke-linecap="round"/></svg></div>
+  <div class="card neutral">
+    <h3>Send batch to Caldera</h3>
+    <p>Every accepted candidate for this step runs together on the one beacon.</p>
+  </div>
+  <div class="arrow"><svg width="16" height="20"><line x1="8" y1="0" x2="8" y2="14" stroke="var(--border-strong)" stroke-width="1.5"/><path d="M2 12L8 18L14 12" fill="none" stroke="var(--border-strong)" stroke-width="1.5" stroke-linecap="round"/></svg></div>
+  <div class="card neutral">
+    <h3>HexStrike + shared facts</h3>
+    <p>Raw output is scanned for NTLM hashes (cracked, then verified over SMB); every new fact is written to the hub the other parallel paths read next step.</p>
+    <span class="ref">hexstrike.process_step() · mcp_server.SharedMemoryHub</span>
+  </div>
+  <div class="arrow"><svg width="16" height="20"><line x1="8" y1="0" x2="8" y2="14" stroke="var(--border-strong)" stroke-width="1.5"/><path d="M2 12L8 18L14 12" fill="none" stroke="var(--border-strong)" stroke-width="1.5" stroke-linecap="round"/></svg></div>
+  <div class="card neutral">
+    <h3>Record reward</h3>
+    <p>Success, failure, new facts and reaching the objective each add to this step's reward, stored as one training transition.</p>
+    <span class="ref">experience.CalderaExperienceRecorder</span>
+  </div>
+
+  <div class="loopback">
+    <svg width="20" height="20" viewBox="0 0 20 20"><path d="M16 4C16 4 4 4 4 12C4 16 8 16 8 16" fill="none" stroke="var(--text-faint)" stroke-width="1.5"/><path d="M4 11L4 16L9 15" fill="none" stroke="var(--text-faint)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    next step — unless the objective is reached, the budget runs out, or 3 steps in a row are rejected
+  </div>
+
+  <div class="section-label">after the run</div>
+  <div class="strip">
+    <div class="card neutral">
+      <h3>experience.npz</h3>
+      <p>This run's transitions, merged into the shared pool (single-path and parallel both).</p>
+    </div>
+    <div class="card neutral">
+      <h3>Retrain</h3>
+      <p>Holds out part of the pool to check before/after loss, then fine-tunes the checkpoint.</p>
+      <span class="ref">retrain.py — menu h</span>
+    </div>
+    <div class="card rl">
+      <h3>Updated checkpoint</h3>
+      <p>Feeds the RL stage above, next run.</p>
+    </div>
+  </div>
+  <p class="footer-note">RL's inputs stay thin on purpose — which ATT&amp;CK tactic, and how far into the run — so it learns which tactic tends to pay off at this point in an operation; it does not pick between abilities of the same tactic itself. That is left to whichever shortlisted candidate the LLM names, or to shortlist order when RL acts alone.</p>
+</div>

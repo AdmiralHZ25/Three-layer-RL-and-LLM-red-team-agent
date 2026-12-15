@@ -211,7 +211,7 @@ def _finish(run_dir, summary):
 def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_steps, max_seconds=None,
                 max_failures=3, rl_chooser=None, experience_recorder=None, log=print, llm_api=None,
                 tactic_whitelist=None, hub=None, path_id=0, plan=None, curated_ids=None,
-                hexstrike=None, agent_privilege=None):
+                hexstrike=None, agent_privilege=None, seed_facts=None, fact_threshold=None):
     objective = (objective or '').strip()
     if not objective:
         raise ValueError('the objective is empty')
@@ -227,6 +227,9 @@ def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_
     run_dir = Path(run_dir)
     run_dir.mkdir(parents=True, exist_ok=False)
     memory = RunMemory()
+    if seed_facts:
+        # Facts from a probe pass (or another path's hub) known before this run's own first step.
+        memory.add_facts(seed_facts)
     if rl_chooser is not None:
         mode = 'rl+llm+api' if llm_api is not None else 'rl+llm'
     else:
@@ -242,13 +245,15 @@ def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_
     consecutive = 0
     blocked = set()   # families of abilities that this run has learned not to offer (see ATOMIC_MISSING)
     pending_check = False   # the planner claimed the objective but the output did not show it
-    # Plan: use a pre-computed shared plan (parallel mode) or generate one now (single-path mode).
+    # Plan: use a pre-computed shared plan (parallel mode) or generate one now (single-path mode), grounded in
+    # any facts already known (seed_facts, e.g. from a probe pass) instead of written blind from the objective.
     if plan is None:
-        kind, plan, plan_reply, plan_err = _ask_plan(llm, build_plan_prompt(objective))
+        kind, plan, plan_reply, plan_err = _ask_plan(llm, build_plan_prompt(objective, facts=memory.facts))
         if kind == 'plan' and len(plan) < 2:
-            kind, plan, plan_reply, plan_err = _ask_plan(llm, build_plan_prompt(objective))
+            kind, plan, plan_reply, plan_err = _ask_plan(llm, build_plan_prompt(objective, facts=memory.facts))
         if kind != 'plan':
             summary['stop'] = _refusal('plan', plan_err, plan_reply)
+            summary['facts'] = sorted(memory.facts)
             _finish(run_dir, summary)
             return summary
     summary['plan'] = plan
@@ -448,6 +453,11 @@ def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_
             if human:
                 summary['stop'] = f'link status {human[0]}'
                 break
+            if fact_threshold is not None and len(memory.facts) >= fact_threshold:
+                # A probe pass: stop once it has found enough to write an informed plan from, rather than
+                # using its whole step budget. Not a failure -- the caller reads summary['facts'] next.
+                summary['stop'] = 'probe_fact_threshold'
+                break
             summary['failures'] += sum(1 for status in statuses if status != OK_STATUS)
             if verifying:
                 # The check step did not show the objective: stop instead of acting on an unproven claim.
@@ -481,5 +491,6 @@ def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_
             summary['stop'] = 'budget_used'
     if experience_recorder is not None:
         experience_recorder.flush()
+    summary['facts'] = sorted(memory.facts)
     _finish(run_dir, summary)
     return summary

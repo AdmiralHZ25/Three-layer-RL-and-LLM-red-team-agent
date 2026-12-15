@@ -24,7 +24,8 @@ from red.caldera.planner import PLAN_MAX_TOKENS, build_plan_prompt, parse_plan
 def run_multi_agentic(make_client, llm, tasks, lab_hosts, base_run_dir, stop_file, max_steps,
                       max_seconds=None, max_failures=3, make_rl_chooser=None, log=print, llm_api=None,
                       tactic_assignments=None, hub=None, experience_recorders=None, curated_ids=None,
-                      hexstrike=None, run_one=run_agentic, agent_privilege=None):
+                      hexstrike=None, run_one=run_agentic, agent_privilege=None, coordinator_plan=None,
+                      coordinator_plan_facts=None):
     """Run one path-agent per task concurrently; the first to reach the objective stops the rest.
 
     tasks              : list of (objective, paw) -- one parallel path each.
@@ -44,6 +45,10 @@ def run_multi_agentic(make_client, llm, tasks, lab_hosts, base_run_dir, stop_fil
     agent_privilege    : the shared Caldera agent's privilege ("Elevated"/"User"); all 3 paths use
                          the same agent, so one value applies to all of them. See
                          agent_loop.offered_links for what this filters out.
+    coordinator_plan       : skip this function's own plan generation and use this plan instead.
+    coordinator_plan_facts : facts (e.g. from a probe pass, see red.caldera.probe) to ground this
+                             function's own plan generation in, instead of writing it blind from
+                             the objective text. Ignored when coordinator_plan is given.
     Returns {'winner': index|None, 'elapsed_s': float, 'summaries': [...], 'hub': SharedMemoryHub}.
     """
     tasks = list(tasks)
@@ -57,12 +62,17 @@ def run_multi_agentic(make_client, llm, tasks, lab_hosts, base_run_dir, stop_fil
     if hub is None:
         hub = SharedMemoryHub()
 
-    # Coordinator generates ONE plan before spawning parallel paths (Figure 6 architecture).
-    coordinator_plan = None
-    if len(tasks) > 1:
+    # Coordinator generates ONE plan before spawning parallel paths (Figure 6 architecture), unless the
+    # caller already supplied one -- e.g. grounded in a probe pass's facts (see red.caldera.probe) instead
+    # of written blind from the objective text alone.
+    if coordinator_plan is not None:
+        log('[coordinator] using the plan supplied by the caller:\n'
+            + '\n'.join(f'  {i}. {s}' for i, s in enumerate(coordinator_plan, 1)))
+    elif len(tasks) > 1:
         objective = tasks[0][0]
-        log('[coordinator] generating shared plan …')
-        res = llm.complete(build_plan_prompt(objective), num_predict=PLAN_MAX_TOKENS)
+        log('[coordinator] generating shared plan'
+            + (', grounded in probe facts' if coordinator_plan_facts else '') + ' …')
+        res = llm.complete(build_plan_prompt(objective, facts=coordinator_plan_facts), num_predict=PLAN_MAX_TOKENS)
         if res.ok:
             steps = parse_plan(res.text)
             if steps and len(steps) >= 2:
