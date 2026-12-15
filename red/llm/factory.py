@@ -28,3 +28,22 @@ def make_llm(backend=None, model=None, base_url=None, timeout=None):
             "backend 'llama_cpp' belum disambungkan; pakai Ollama (RED_LLM_BACKEND=ollama, qwen3-red) "
             "atau RED_LLM_BACKEND=stub untuk uji offline")
     raise ValueError(f'RED_LLM_BACKEND tak dikenal: {backend!r}')
+
+
+def make_llm_api(api_key=None, model=None, base_url=None, timeout=None):
+    """Return the Layer 3 (API LLM) client, or None when it is not configured. Arguments override
+    the config, same convention as make_llm().
+
+    No RED_LLM_API_KEY/RED_LLM_API_MODEL set (the default) means Layer 3 stays off: callers pass
+    llm_api=None into run_agentic()/run_multi_agentic(), and the cascade behaves exactly as it did
+    before Layer 3 existed -- no placeholder client, no call with an empty key.
+    """
+    from red import config as C
+    api_key = api_key or C.LLM_API_KEY
+    model = model or C.LLM_API_MODEL
+    if not api_key or not model:
+        return None
+    base_url = base_url or C.LLM_API_BASE_URL
+    timeout = C.LLM_API_TIMEOUT if timeout is None else timeout
+    from .api_client import ApiLLMClient
+    return ApiLLMClient(model=model, api_key=api_key, base_url=base_url, timeout=timeout)

@@ -17,6 +17,14 @@ LLM_MODEL = os.environ.get('RED_LLM_MODEL', 'qwen3-red')        # Ollama model n
 LLM_TIMEOUT = float(os.environ.get('RED_LLM_TIMEOUT', '180'))
 LLM_NO_THINK = os.environ.get('RED_LLM_NO_THINK', '').strip().lower() not in ('', '0', 'false', 'no')  # send think:false for non-qwen3 thinking models
 
+# Layer 3 (API LLM, optional cascade fallback when on-prem's picks are all rejected by the Acceptance
+# Gate -- see agent_loop.run_agentic). Secret: only from the environment, never written to a file.
+# No key set = Layer 3 stays off (factory.make_llm_api() returns None); set all three to turn it on.
+LLM_API_KEY = os.environ.get('RED_LLM_API_KEY', '')
+LLM_API_MODEL = os.environ.get('RED_LLM_API_MODEL', '')
+LLM_API_BASE_URL = os.environ.get('RED_LLM_API_BASE_URL', 'https://api.openai.com/v1')
+LLM_API_TIMEOUT = float(os.environ.get('RED_LLM_API_TIMEOUT', '30'))
+
 # Caldera (Phase 2, lab only). Empty allow-lists mean nothing may run on any target.
 CALDERA_URL = os.environ.get('CALDERA_URL', '').rstrip('/')
 CALDERA_API_KEY = os.environ.get('CALDERA_API_KEY', '')

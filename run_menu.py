@@ -377,7 +377,7 @@ def _caldera_run_parallel(client, C, make_rl_chooser=None):
     from red.caldera.multi_agent import run_multi_agentic
     from red.caldera.mcp_server import SharedMemoryHub, DEFAULT_ASSIGNMENTS, serve_mcp
     from red.caldera.action_scope import FORBIDDEN_NAME_WORDS, FORBIDDEN_TACTICS
-    from red.llm import make_llm
+    from red.llm import make_llm, make_llm_api
 
     mode_label = f'RL + LLM — parallel (Recon/Pivot/Impact)' if make_rl_chooser else f'LLM only — parallel (Recon/Pivot/Impact)'
     print(f'\n=== PARALLEL PATHS: 3 concurrent paths ({mode_label}) ===')
@@ -407,6 +407,7 @@ def _caldera_run_parallel(client, C, make_rl_chooser=None):
     stop_file = run_root / 'STOP'
     run_dir = run_root / ('parallel_' + datetime.now().strftime('%Y%m%d-%H%M%S'))
     llm = make_llm()
+    llm_api = make_llm_api()   # Layer 3 cascade fallback; None (off) unless RED_LLM_API_KEY/_MODEL are set
 
     print('\nSummary')
     for i, (agent, domain) in enumerate(zip(agents, ('Recon', 'Pivot', 'Impact'))):
@@ -415,6 +416,7 @@ def _caldera_run_parallel(client, C, make_rl_chooser=None):
     print(f'  mode      : {mode_label}')
     priv = agents[0].get('privilege')
     print(f"  privilege : {priv or 'unknown'}" + ('  (Elevated-only abilities are hidden)' if priv != 'Elevated' else ''))
+    print(f'  Layer 3   : {llm_api.model if llm_api else "off (RED_LLM_API_KEY/RED_LLM_API_MODEL not set)"}')
     print(f"  limits    : {C.CALDERA_RUN_MAX_STEPS} steps per path, {int(C.CALDERA_RUN_MAX_SECONDS)} seconds, "
           f'stop after {C.CALDERA_MAX_CONSECUTIVE_FAILURES} consecutive failures   (from config)')
     blocked_tactics = ', '.join(sorted(FORBIDDEN_TACTICS)) or 'none'
@@ -449,7 +451,7 @@ def _caldera_run_parallel(client, C, make_rl_chooser=None):
     probe_facts, probe_summary = run_probe(
         make_client(), llm, objective, agents[0]['paw'], lab_hosts, probe_dir, stop_file,
         curated_ids=_CURATED_IDS, agent_privilege=agents[0].get('privilege'), rl_chooser=probe_rl,
-        experience_recorder=probe_exp,
+        experience_recorder=probe_exp, llm_api=llm_api,
     )
     if probe_exp.transitions:
         probe_exp_path = probe_dir / 'experience.npz'
@@ -482,6 +484,7 @@ def _caldera_run_parallel(client, C, make_rl_chooser=None):
     result = run_multi_agentic(
         make_client=make_client,
         llm=llm,
+        llm_api=llm_api,
         tasks=tasks,
         lab_hosts=lab_hosts,
         base_run_dir=run_dir,
@@ -541,7 +544,7 @@ def caldera_run():
     from red.caldera.client import CalderaClient, CalderaError
     from red.caldera.run_plan import check_run_settings
     from red.caldera.scope import ScopeViolation
-    from red.llm import make_llm
+    from red.llm import make_llm, make_llm_api
     print('\n=== AUTONOMOUS OPERATION: RED agent picks each action ===')
     print('Caldera server must be running.')
     if not C.CALDERA_URL or not C.CALDERA_API_KEY:
@@ -616,6 +619,8 @@ def caldera_run():
         _rc.CALDERA_LAB_HOSTS = (agent['host'],)
         client.check_paw(C.CALDERA_PAW)
         llm = make_llm()
+        llm_api = make_llm_api()   # Layer 3 cascade fallback; None (off) unless RED_LLM_API_KEY/_MODEL are set
+        print(f'Layer 3 (API LLM): {llm_api.model if llm_api else "off (RED_LLM_API_KEY/RED_LLM_API_MODEL not set)"}')
         run_dir = run_root / datetime.now().strftime('%Y%m%d-%H%M%S')
 
         # Optionally record experiences for later RL fine-tuning (menu h).
@@ -643,7 +648,7 @@ def caldera_run():
         probe_facts, probe_summary = run_probe(
             client, llm, objective, C.CALDERA_PAW, C.CALDERA_LAB_HOSTS, probe_dir, run_root / 'STOP',
             curated_ids=_CURATED_IDS, agent_privilege=agent.get('privilege'), rl_chooser=rl_chooser,
-            experience_recorder=probe_exp,
+            experience_recorder=probe_exp, llm_api=llm_api,
         )
         if probe_exp is not None and probe_exp.transitions:
             probe_exp_path = probe_dir / 'experience.npz'
@@ -657,7 +662,7 @@ def caldera_run():
                               max_failures=C.CALDERA_MAX_CONSECUTIVE_FAILURES,
                               rl_chooser=rl_chooser,
                               experience_recorder=experience_recorder,
-                              llm_api=None,
+                              llm_api=llm_api,
                               curated_ids=_CURATED_IDS,
                               hexstrike=hexstrike,
                               agent_privilege=agent.get('privilege'),

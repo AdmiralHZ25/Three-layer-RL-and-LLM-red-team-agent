@@ -21,7 +21,7 @@ PROBE_FACT_THRESHOLD = 3
 
 
 def run_probe(client, llm, objective, paw, lab_hosts, run_dir, stop_file, curated_ids=None,
-              agent_privilege=None, rl_chooser=None, experience_recorder=None,
+              agent_privilege=None, rl_chooser=None, experience_recorder=None, llm_api=None,
               max_steps=PROBE_MAX_STEPS, fact_threshold=PROBE_FACT_THRESHOLD, log=print):
     """Run a short recon-only pass. Returns (facts, summary).
 
@@ -35,7 +35,7 @@ def run_probe(client, llm, objective, paw, lab_hosts, run_dir, stop_file, curate
         client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_steps,
         tactic_whitelist=PROBE_TACTICS, plan=list(PROBE_PLAN), curated_ids=curated_ids,
         agent_privilege=agent_privilege, rl_chooser=rl_chooser, fact_threshold=fact_threshold,
-        experience_recorder=experience_recorder, log=log,
+        experience_recorder=experience_recorder, llm_api=llm_api, log=log,
     )
     facts = [tuple(f) for f in summary.get('facts', [])]
     log(f'[probe] done: {summary.get("steps_sent", 0)} steps sent, {len(facts)} facts known, '
