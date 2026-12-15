@@ -337,6 +337,32 @@ def _load_rl_chooser():
         return None
 
 
+def _merge_into_experience_pool(new_paths, log=print):
+    """Merge one or more newly-saved experience.npz files into runs/experience_merged.npz, the pool
+    menu h fine-tunes from. Used after BOTH single-path and parallel runs, so every recorded run
+    contributes to the next fine-tune instead of sitting unused in its own run folder (single-path
+    runs used to be silently left out of the pool). No-op when new_paths is empty or none exist."""
+    new_paths = [Path(p) for p in new_paths if Path(p).exists()]
+    if not new_paths:
+        return
+    import numpy as np
+    merged_path = ROOT / 'runs' / 'experience_merged.npz'
+    arrays = {}
+    if merged_path.exists():
+        m = np.load(merged_path, allow_pickle=True)
+        arrays = {k: m[k] for k in m.files}
+    for ep in new_paths:
+        n = np.load(ep, allow_pickle=True)
+        if not arrays:
+            arrays = {k: n[k] for k in n.files}
+        else:
+            for k in ('feature', 'reward', 'done', 'duration', 'mask', 'next_count', 'next_feat'):
+                arrays[k] = np.concatenate([arrays[k], n[k]])
+    np.savez(merged_path, **arrays)
+    total = np.load(merged_path)['feature'].shape[0]
+    log(f'experience_merged.npz updated → {total} transitions total')
+
+
 def _caldera_run_parallel(client, C, make_rl_chooser=None):
     """3 parallel paths with tactic-domain partition (Recon / Pivot / Impact).
 
@@ -466,8 +492,6 @@ def _caldera_run_parallel(client, C, make_rl_chooser=None):
           f'(winner path: {hub_status["winner"]})')
 
     # Save each path's experience and merge into the shared pool.
-    import numpy as np
-    merged_path = ROOT / 'runs' / 'experience_merged.npz'
     new_files = []
     for i, rec in enumerate(exp_recorders):
         if rec.transitions:
@@ -475,22 +499,7 @@ def _caldera_run_parallel(client, C, make_rl_chooser=None):
             rec.save(ep)
             new_files.append(ep)
             print(f'  Path {i} experience: {len(rec.transitions)} transitions → {ep.relative_to(ROOT)}')
-    if new_files:
-        # Merge new transitions into experience_merged.npz.
-        arrays = {}
-        if merged_path.exists():
-            m = np.load(merged_path, allow_pickle=True)
-            arrays = {k: m[k] for k in m.files}
-        for ep in new_files:
-            n = np.load(ep, allow_pickle=True)
-            if not arrays:
-                arrays = {k: n[k] for k in n.files}
-            else:
-                for k in ('feature', 'reward', 'done', 'duration', 'mask', 'next_count', 'next_feat'):
-                    arrays[k] = np.concatenate([arrays[k], n[k]])
-        np.savez(merged_path, **arrays)
-        total = np.load(merged_path)['feature'].shape[0]
-        print(f'experience_merged.npz updated → {total} transitions total')
+    _merge_into_experience_pool(new_files)
 
 
 def caldera_run():
@@ -607,6 +616,7 @@ def caldera_run():
             exp_path = run_dir / 'experience.npz'
             experience_recorder.save(exp_path)
             print(f'Experience saved: {len(experience_recorder.transitions)} transitions → {exp_path}')
+            _merge_into_experience_pool([exp_path])
             if use_rl and summary['llm_actions'] > 0:
                 from red.caldera.retrain import retrain_after_run
                 candidate = retrain_after_run(run_root, GENERAL_CKPT, run_dir / 'general_after_run.pt')
