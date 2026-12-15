@@ -84,15 +84,25 @@ details .inner{font-size:12.5px;line-height:1.6;color:var(--text-muted);margin-t
   </div>
 
   <div class="section-label">once per run</div>
+  <div class="card neutral">
+    <h3>Objective + agent</h3>
+    <p>Operator writes the objective, picks one Caldera agent (paw).</p>
+  </div>
+  <div class="arrow"><svg width="16" height="20"><line x1="8" y1="0" x2="8" y2="14" stroke="var(--border-strong)" stroke-width="1.5"/><path d="M2 12L8 18L14 12" fill="none" stroke="var(--border-strong)" stroke-width="1.5" stroke-linecap="round"/></svg></div>
+  <div class="card rl">
+    <h3>Probe <span style="font-weight:400">(new)</span></h3>
+    <p>A short recon-only pass -- Recon-domain abilities only -- runs first and stops once it has
+      found a few new facts (hosts, users, services), or hits a step cap if the target stays quiet.
+      Caldera has no "list the vulnerabilities" step, so this stands in for one.</p>
+    <span class="gate-formula">stop at &ge;3 new facts, or 8 steps</span>
+    <span class="ref">probe.run_probe()</span>
+  </div>
+  <div class="arrow"><svg width="16" height="20"><line x1="8" y1="0" x2="8" y2="14" stroke="var(--border-strong)" stroke-width="1.5"/><path d="M2 12L8 18L14 12" fill="none" stroke="var(--border-strong)" stroke-width="1.5" stroke-linecap="round"/></svg></div>
   <div class="strip">
     <div class="card neutral">
-      <h3>Objective + agent</h3>
-      <p>Operator writes the objective, picks one Caldera agent (paw).</p>
-    </div>
-    <div class="card neutral">
       <h3>Coordinator plan</h3>
-      <p>LLM writes the plan ONCE, shared by every path.</p>
-      <span class="ref">planner.build_plan_prompt()</span>
+      <p>LLM writes the plan from the probe's facts -- real hosts and users, not written blind from the objective.</p>
+      <span class="ref">planner.build_plan_prompt(facts=...)</span>
     </div>
     <div class="card neutral">
       <h3>Tactic domains <span style="font-weight:400;color:var(--text-faint)">(parallel only)</span></h3>
@@ -100,6 +110,7 @@ details .inner{font-size:12.5px;line-height:1.6;color:var(--text-muted);margin-t
       <span class="ref">mcp_server.TACTIC_DOMAINS</span>
     </div>
   </div>
+  <p class="merge-note">single-path gets the same probe-then-plan treatment, as a fair timing baseline against parallel -- not an either/or the agent picks between</p>
 
   <div class="section-label">per step (every path, every tick)</div>
 
