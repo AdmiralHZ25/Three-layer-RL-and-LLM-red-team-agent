@@ -413,6 +413,8 @@ def _caldera_run_parallel(client, C, make_rl_chooser=None):
         print(f"  path {i} ({domain:<6}) : {agent['host']}   (paw {agent['paw']})")
     print(f'  objective : {objective}')
     print(f'  mode      : {mode_label}')
+    priv = agents[0].get('privilege')
+    print(f"  privilege : {priv or 'unknown'}" + ('  (Elevated-only abilities are hidden)' if priv != 'Elevated' else ''))
     print(f"  limits    : {C.CALDERA_RUN_MAX_STEPS} steps per path, {int(C.CALDERA_RUN_MAX_SECONDS)} seconds, "
           f'stop after {C.CALDERA_MAX_CONSECUTIVE_FAILURES} consecutive failures')
     print(f"  stop file : create file {stop_file}")
@@ -467,6 +469,7 @@ def _caldera_run_parallel(client, C, make_rl_chooser=None):
         experience_recorders=exp_recorders,
         curated_ids=_CURATED_IDS,
         hexstrike=hexstrike,
+        agent_privilege=agents[0].get('privilege'),
     )
 
     winner = result['winner']
@@ -564,6 +567,8 @@ def caldera_run():
         print(f"  agent     : {agent['host']}   (paw {agent['paw']})")
         print(f'  objective : {objective}')
         print(f'  mode      : {mode_label}')
+        priv = agent.get('privilege')
+        print(f"  privilege : {priv or 'unknown'}" + ('  (Elevated-only abilities are hidden)' if priv != 'Elevated' else ''))
         print(f"  limits    : {C.CALDERA_RUN_MAX_STEPS} steps, {int(C.CALDERA_RUN_MAX_SECONDS)} seconds, "
               f'stop after {C.CALDERA_MAX_CONSECUTIVE_FAILURES} consecutive failures   (from config)')
         blocked_tactics = ', '.join(sorted(FORBIDDEN_TACTICS)) or 'none'
@@ -610,7 +615,8 @@ def caldera_run():
                               experience_recorder=experience_recorder,
                               llm_api=None,
                               curated_ids=_CURATED_IDS,
-                              hexstrike=hexstrike)
+                              hexstrike=hexstrike,
+                              agent_privilege=agent.get('privilege'))
 
         if experience_recorder is not None and experience_recorder.transitions:
             exp_path = run_dir / 'experience.npz'

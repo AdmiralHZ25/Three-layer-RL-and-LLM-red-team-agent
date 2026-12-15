@@ -125,7 +125,8 @@ class CalderaClient:
                 tactic=ab.get("tactic", ""),
                 technique_id=ab.get("technique_id", ""),
                 name=ab.get("name", ""),
-                target=l.get("host", "")))
+                target=l.get("host", ""),
+                privilege=ab.get("privilege") or ""))
         return out
 
     def get_link_result(self, op_id, link_id):

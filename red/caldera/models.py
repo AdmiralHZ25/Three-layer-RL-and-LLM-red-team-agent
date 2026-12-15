@@ -16,6 +16,7 @@ class PotentialLink:
     target: str = ""                # host of the target; "" for global actions (e.g. recon)
     platform: str = ""             # executor platform from Caldera (e.g. "windows"); required when posting a link
     id: str = ""  # filled with the link id after it is queued
+    privilege: str = ""              # "Elevated" when the ability needs an admin/SYSTEM agent; "" otherwise
 
 
 @dataclass

@@ -109,7 +109,7 @@ def _is_control(link, command):
     return any(word in name for word in CONTROL_NAMES) or bool(CONTROL_COMMAND.search(command))
 
 
-def offered_links(links, blocked=frozenset(), tactic_whitelist=None, curated_ids=None):
+def offered_links(links, blocked=frozenset(), tactic_whitelist=None, curated_ids=None, agent_privilege=None):
     """The links the planner may see. See the list at the top of this module for what is left out.
 
     tactic_whitelist: when given, only links whose tactic is in the set are offered. The tactic is
@@ -120,6 +120,12 @@ def offered_links(links, blocked=frozenset(), tactic_whitelist=None, curated_ids
     curated_ids: when given (a frozenset of ability_id strings built from local YAML files),
     only links whose ability_id is in the set are offered.  This keeps the LLM/RL pool focused
     on relevant ATT&CK abilities and prevents Caldera plugin noise from reaching the planner.
+    agent_privilege: the current agent's privilege ("Elevated" or "User", from Caldera's agent
+    list). When given and not "Elevated", links that need an elevated agent (link.privilege ==
+    "Elevated") are left out -- they would only fail with "Access is denied" on an unprivileged
+    agent, wasting a step and a batch slot. Checked once per run, not re-checked mid-run: if a
+    privilege-escalation ability succeeds, this list only reflects the agent's privilege at the
+    start of the run.
     """
     out = []
     for link in links:
@@ -132,6 +138,8 @@ def offered_links(links, blocked=frozenset(), tactic_whitelist=None, curated_ids
             raw = canonical or (link.tactic or '').strip().lower()
             if raw in PARTITION_TACTICS and raw not in tactic_whitelist:
                 continue
+        if agent_privilege is not None and agent_privilege != 'Elevated' and link.privilege == 'Elevated':
+            continue
         command = _plain(link.command)
         if PLACEHOLDER in command or _is_control(link, command):
             continue
@@ -203,7 +211,7 @@ def _finish(run_dir, summary):
 def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_steps, max_seconds=None,
                 max_failures=3, rl_chooser=None, experience_recorder=None, log=print, llm_api=None,
                 tactic_whitelist=None, hub=None, path_id=0, plan=None, curated_ids=None,
-                hexstrike=None):
+                hexstrike=None, agent_privilege=None):
     objective = (objective or '').strip()
     if not objective:
         raise ValueError('the objective is empty')
@@ -259,7 +267,8 @@ def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_
                 summary['stop'] = 'operation_finished'
                 break
             links = memory.mask(offered_links(client.get_all_candidates(op_id, paw), frozenset(blocked),
-                                              tactic_whitelist=tactic_whitelist, curated_ids=curated_ids))
+                                              tactic_whitelist=tactic_whitelist, curated_ids=curated_ids,
+                                              agent_privilege=agent_privilege))
             # Pull facts discovered by other parallel paths into local memory so the LLM
             # prompt (notes_text) and facts counters reflect the full shared picture.
             if hub is not None:
@@ -428,7 +437,8 @@ def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_
                 ends_run = objective_now or bool(human) or verifying
                 next_links_for_exp = [] if ends_run else shortlist(
                     memory.mask(offered_links(client.get_all_candidates(op_id, paw), frozenset(blocked),
-                                             tactic_whitelist=tactic_whitelist, curated_ids=curated_ids)),
+                                             tactic_whitelist=tactic_whitelist, curated_ids=curated_ids,
+                                             agent_privilege=agent_privilege)),
                     objective, plan, SHORTLIST_SIZE,
                 )
                 experience_recorder.close_batch(

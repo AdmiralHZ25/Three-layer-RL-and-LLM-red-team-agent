@@ -28,7 +28,10 @@ CALDERA_PLANNER_ID = os.environ.get('CALDERA_PLANNER_ID', '')
 CALDERA_SOURCE_ID = os.environ.get('CALDERA_SOURCE_ID', '')
 CALDERA_HTTP_TIMEOUT = float(os.environ.get('CALDERA_HTTP_TIMEOUT', '30'))
 CALDERA_POLL_INTERVAL = float(os.environ.get('CALDERA_POLL_INTERVAL', '1.0'))
-CALDERA_LINK_TIMEOUT = float(os.environ.get('CALDERA_LINK_TIMEOUT', '120'))
+CALDERA_LINK_TIMEOUT = float(os.environ.get('CALDERA_LINK_TIMEOUT', '240'))   # was 120: too many real abilities
+                                                                              # (network/credential scans) were hitting
+                                                                              # this and getting killed before they
+                                                                              # finished, logged as status 124/timeout
 
 # Run limits for menu g (agentic run, the LLM plans). Set once here or in the environment, not for each run. The
 # objective is written in words for each run; these are only the ceiling and the safety stops. See red/caldera/run_plan.py.

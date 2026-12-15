@@ -24,7 +24,7 @@ from red.caldera.planner import PLAN_MAX_TOKENS, build_plan_prompt, parse_plan
 def run_multi_agentic(make_client, llm, tasks, lab_hosts, base_run_dir, stop_file, max_steps,
                       max_seconds=None, max_failures=3, make_rl_chooser=None, log=print, llm_api=None,
                       tactic_assignments=None, hub=None, experience_recorders=None, curated_ids=None,
-                      hexstrike=None, run_one=run_agentic):
+                      hexstrike=None, run_one=run_agentic, agent_privilege=None):
     """Run one path-agent per task concurrently; the first to reach the objective stops the rest.
 
     tasks              : list of (objective, paw) -- one parallel path each.
@@ -41,6 +41,9 @@ def run_multi_agentic(make_client, llm, tasks, lab_hosts, base_run_dir, stop_fil
                          existing hub when you want to start the FastMCP HTTP server on it before
                          calling this function (see mcp_server.serve_mcp).
     run_one            : the path-agent function (default run_agentic); injectable for tests.
+    agent_privilege    : the shared Caldera agent's privilege ("Elevated"/"User"); all 3 paths use
+                         the same agent, so one value applies to all of them. See
+                         agent_loop.offered_links for what this filters out.
     Returns {'winner': index|None, 'elapsed_s': float, 'summaries': [...], 'hub': SharedMemoryHub}.
     """
     tasks = list(tasks)
@@ -78,7 +81,7 @@ def run_multi_agentic(make_client, llm, tasks, lab_hosts, base_run_dir, stop_fil
                        rl_chooser=(make_rl_chooser() if make_rl_chooser else None), log=log,
                        llm_api=llm_api, tactic_whitelist=whitelist, hub=hub, path_id=i,
                        plan=coordinator_plan, experience_recorder=recorder, curated_ids=curated_ids,
-                       hexstrike=hexstrike)
+                       hexstrike=hexstrike, agent_privilege=agent_privilege)
 
     started = time.monotonic()
     summaries = [None] * len(tasks)
