@@ -30,6 +30,11 @@ ATTACK_TACTICS = frozenset({
     'lateral-movement', 'multiple', 'persistence', 'privilege-escalation',
 })
 
+# Tactics specific enough to assign to one parallel-path domain (see mcp_server.TACTIC_DOMAINS).
+# 'multiple' means an ability spans several tactics at once and is excluded on purpose: it is not
+# tied to one domain, so every path may offer it instead of none.
+PARTITION_TACTICS = ATTACK_TACTICS - frozenset({'multiple'})
+
 
 def _norm_tactic(value):
     return str(value or '').strip().lower().replace('_', '-').replace(' ', '-')

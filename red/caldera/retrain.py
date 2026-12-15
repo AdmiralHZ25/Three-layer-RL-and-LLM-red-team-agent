@@ -23,6 +23,7 @@ import argparse
 import glob
 import json
 import math
+import random
 from datetime import datetime
 from pathlib import Path
 from typing import List, Optional, Union
@@ -53,20 +54,52 @@ def should_stop(losses, patience=20, factor=3.0) -> bool:
     return last > factor * best
 
 
+def _mean_val_loss(agent: MultiHeadDDQNAgent, transitions: list) -> Optional[float]:
+    """Mean per-head Huber loss on a fixed list of Transitions -- no gradient step, nothing added to
+    the replay buffer. Used to measure held-out quality before and after fine-tuning. None when the
+    list is empty or no head has a bootstrap bit set on any sample in it.
+
+    Imports torch/rl internals locally (not at module level) so importing this module stays cheap for
+    callers -- such as tests/test_retrain_stoploss.py -- that only need the pure should_stop() helper
+    and stub red.agents.rl out before importing.
+    """
+    if not transitions:
+        return None
+    import torch
+    from torch import nn
+    from red.agents.rl import multihead_double_dqn_targets
+    from red.agents.transition import collate
+    with torch.no_grad():
+        feats, rewards, nxt, mask, dones, durations, bmask = collate(transitions)
+        y = multihead_double_dqn_targets(agent.online, agent.target, rewards, nxt, mask, dones,
+                                         durations, agent.cfg.gamma)
+        q = agent.online(feats)
+        losses = [nn.functional.smooth_l1_loss(q[bmask[:, k], k], y[bmask[:, k], k])
+                  for k in range(agent.cfg.heads) if bool(bmask[:, k].any())]
+    return float(torch.stack(losses).mean()) if losses else None
+
+
 def retrain(
     agent: MultiHeadDDQNAgent,
     experience_paths: List[Union[str, Path]],
     n_steps: int = 500,
     log=print,
+    val_fraction: float = 0.2,
+    split_seed: int = 0,
 ) -> dict:
     """Add emulation experiences to the agent's replay buffer and run gradient steps.
 
-    Returns a dict with the number of transitions loaded, the final loss, and whether the
-    divergence stop-loss cut training short (stopped_early).
+    A fraction of the loaded transitions (``val_fraction``) is held out of the replay buffer and used
+    only to measure loss before and after training -- otherwise every number in this pipeline is
+    measured on the same data the agent was just trained on, which always looks good and proves
+    nothing. The split is skipped (trained on everything, no held-out numbers) when there isn't enough
+    data left on both sides to clear the trainer's own batch/warmup minimum.
 
-    The caller is responsible for saving the agent afterwards.
+    Returns a dict with the number of transitions loaded/trained/held out, the final training loss,
+    the held-out loss before and after (None when skipped), and whether the divergence stop-loss cut
+    training short (stopped_early). The caller is responsible for saving the agent afterwards.
     """
-    total_added = 0
+    all_transitions = []
     for path in experience_paths:
         transitions = CalderaExperienceRecorder.load(Path(path))
         if not transitions:
@@ -77,20 +110,39 @@ def retrain(
         if t0_dim is not None and t0_dim != agent.feature_dim:
             log(f'  {path}: feature dim {t0_dim} != agent {agent.feature_dim}, dilewati.')
             continue
-        for t in transitions:
-            agent.replay.add(t.feature, t.reward, t.next_features, t.done, t.duration, t.mask)
-        total_added += len(transitions)
+        all_transitions.extend(transitions)
         log(f'  {path}: {len(transitions)} transisi dimuat.')
 
-    if total_added == 0:
+    total_loaded = len(all_transitions)
+    empty_stats = {'transitions_loaded': 0, 'train_transitions': 0, 'val_transitions': 0, 'steps_run': 0,
+                   'final_loss': None, 'stopped_early': False, 'val_loss_before': None, 'val_loss_after': None}
+    if total_loaded == 0:
         log('Tidak ada transisi yang dimuat. Pelatihan dilewati.')
-        return {'transitions_loaded': 0, 'steps_run': 0, 'final_loss': None, 'stopped_early': False}
+        return empty_stats
 
     need = max(agent.cfg.batch_size, agent.cfg.warmup)
+    shuffled = all_transitions[:]
+    random.Random(split_seed).shuffle(shuffled)
+    n_val = int(len(shuffled) * val_fraction)
+    if n_val > 0 and (len(shuffled) - n_val) >= need:
+        val_transitions, train_transitions = shuffled[:n_val], shuffled[n_val:]
+    else:
+        val_transitions, train_transitions = [], shuffled
+
+    val_loss_before = _mean_val_loss(agent, val_transitions)
+
+    for t in train_transitions:
+        agent.replay.add(t.feature, t.reward, t.next_features, t.done, t.duration, t.mask)
+
     if len(agent.replay) < need:
-        log(f'Transisi di buffer {len(agent.replay)} < {need} (batch/warmup). Tidak ada langkah gradien.')
-        return {'transitions_loaded': total_added, 'steps_run': 0, 'final_loss': None, 'stopped_early': False}
-    log(f'Total {total_added} transisi di buffer. Menjalankan {n_steps} langkah gradien…')
+        log(f'Transisi latih di buffer {len(agent.replay)} < {need} (batch/warmup). Tidak ada langkah gradien.')
+        return {**empty_stats, 'transitions_loaded': total_loaded, 'train_transitions': len(train_transitions),
+                'val_transitions': len(val_transitions), 'val_loss_before': val_loss_before,
+                'val_loss_after': val_loss_before}
+
+    log(f'Total {len(train_transitions)} transisi latih di buffer'
+        + (f' ({len(val_transitions)} ditahan untuk validasi)' if val_transitions else ' (data terlalu sedikit untuk menahan validasi)')
+        + f'. Menjalankan {n_steps} langkah gradien…')
     last_loss = None
     steps_run = 0
     losses = []
@@ -106,8 +158,19 @@ def retrain(
                 stopped_early = True
                 break
 
-    log(f'Selesai: {steps_run} langkah, loss terakhir = {last_loss}')
-    return {'transitions_loaded': total_added, 'steps_run': steps_run, 'final_loss': last_loss, 'stopped_early': stopped_early}
+    val_loss_after = _mean_val_loss(agent, val_transitions) if val_transitions else None
+    log(f'Selesai: {steps_run} langkah, loss latih terakhir = {last_loss}')
+    if val_loss_before is not None:
+        delta = val_loss_after - val_loss_before
+        verdict = 'MEMBAIK' if delta < -1e-4 else 'MEMBURUK' if delta > 1e-4 else 'TIDAK BERUBAH'
+        log(f'Validasi (data yang TIDAK ikut dilatih): loss sebelum={val_loss_before:.4f} -> '
+            f'sesudah={val_loss_after:.4f}  ({verdict})')
+    else:
+        log('Data terlalu sedikit untuk validasi tertahan -- tidak ada angka sebelum/sesudah yang bisa dipercaya.')
+
+    return {'transitions_loaded': total_loaded, 'train_transitions': len(train_transitions),
+            'val_transitions': len(val_transitions), 'steps_run': steps_run, 'final_loss': last_loss,
+            'stopped_early': stopped_early, 'val_loss_before': val_loss_before, 'val_loss_after': val_loss_after}
 
 
 def retrain_from_checkpoint(
@@ -116,6 +179,7 @@ def retrain_from_checkpoint(
     output_path: Union[str, Path],
     n_steps: int = 500,
     log=print,
+    val_fraction: float = 0.2,
 ) -> Optional[Path]:
     """Load a checkpoint, fine-tune on emulation experiences, save to output_path.
 
@@ -131,7 +195,7 @@ def retrain_from_checkpoint(
     agent = MultiHeadDDQNAgent.load(checkpoint_path)
     agent.online.train()
 
-    stats = retrain(agent, experience_paths, n_steps=n_steps, log=log)
+    stats = retrain(agent, experience_paths, n_steps=n_steps, log=log, val_fraction=val_fraction)
     if stats['steps_run'] == 0:
         log('Tidak ada langkah gradien: checkpoint tidak disimpan.')
         return None
@@ -140,9 +204,13 @@ def retrain_from_checkpoint(
         'fine_tuned_from': str(checkpoint_path),
         'experiences': [str(p) for p in experience_paths],
         'transitions_loaded': stats['transitions_loaded'],
+        'train_transitions': stats['train_transitions'],
+        'val_transitions': stats['val_transitions'],
         'steps_run': stats['steps_run'],
         'final_loss': stats['final_loss'],
         'stopped_early': stats['stopped_early'],
+        'val_loss_before': stats['val_loss_before'],
+        'val_loss_after': stats['val_loss_after'],
         'timestamp': datetime.now().isoformat(timespec='seconds'),
     }
 
@@ -172,6 +240,8 @@ def _main():
                    help='Experience files or glob patterns (.npz)')
     p.add_argument('--out', required=True, help='Output checkpoint path (.pt)')
     p.add_argument('--steps', type=int, default=500, help='Gradient steps (default 500)')
+    p.add_argument('--val-fraction', type=float, default=0.2,
+                   help='Fraction of transitions held out for before/after validation (default 0.2)')
     args = p.parse_args()
 
     paths = []
@@ -179,7 +249,7 @@ def _main():
         matched = glob.glob(pattern, recursive=True)
         paths.extend(matched if matched else [pattern])
 
-    retrain_from_checkpoint(args.checkpoint, paths, args.out, n_steps=args.steps)
+    retrain_from_checkpoint(args.checkpoint, paths, args.out, n_steps=args.steps, val_fraction=args.val_fraction)
 
 
 if __name__ == '__main__':

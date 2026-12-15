@@ -41,9 +41,9 @@ except ImportError:
 # Match the _STAGE_TACTICS in red/agents/stage_router.py so path domains line up
 # with the RL specialists that are trained on the same stage.
 TACTIC_DOMAINS: dict[str, frozenset[str]] = {
-    'recon':  frozenset({'collection', 'defense-evasion', 'execution'}),
+    'recon':  frozenset({'collection', 'defense-evasion', 'execution', 'command-and-control', 'initial-access'}),
     'pivot':  frozenset({'lateral-movement', 'persistence', 'execution', 'credential-access'}),
-    'impact': frozenset({'impact', 'privilege-escalation', 'credential-access'}),
+    'impact': frozenset({'impact', 'privilege-escalation', 'credential-access', 'exfiltration'}),
 }
 
 # Default 3-path assignment (Recon / Pivot / Impact):

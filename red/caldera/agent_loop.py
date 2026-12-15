@@ -38,7 +38,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from red.caldera.action_scope import forbidden_reason
+from red.caldera.action_scope import PARTITION_TACTICS, forbidden_reason
 from red.caldera.facts import extract_facts
 from red.caldera.mapping import tactic_class
 from red.caldera.memory import RunMemory
@@ -112,9 +112,11 @@ def _is_control(link, command):
 def offered_links(links, blocked=frozenset(), tactic_whitelist=None, curated_ids=None):
     """The links the planner may see. See the list at the top of this module for what is left out.
 
-    tactic_whitelist: when given, only links whose canonical ATT&CK tactic is in the set are
-    offered.  Links whose tactic does not map (tactic_class returns None) are always allowed so
-    that unclassified abilities are never silently dropped.
+    tactic_whitelist: when given, only links whose tactic is in the set are offered. The tactic is
+    tactic_class()'s canonical name when it maps (the 8 classes the RL agent knows), otherwise the
+    raw Caldera tactic string. A link is only ever let through unfiltered when that tactic is
+    outside PARTITION_TACTICS (Caldera plugin noise, or the 'multiple' tag -- not tied to one
+    domain, so every path may offer it).
     curated_ids: when given (a frozenset of ability_id strings built from local YAML files),
     only links whose ability_id is in the set are offered.  This keeps the LLM/RL pool focused
     on relevant ATT&CK abilities and prevents Caldera plugin noise from reaching the planner.
@@ -127,7 +129,8 @@ def offered_links(links, blocked=frozenset(), tactic_whitelist=None, curated_ids
             continue
         if tactic_whitelist is not None:
             canonical = tactic_class(link.tactic)
-            if canonical is not None and canonical not in tactic_whitelist:
+            raw = canonical or (link.tactic or '').strip().lower()
+            if raw in PARTITION_TACTICS and raw not in tactic_whitelist:
                 continue
         command = _plain(link.command)
         if PLACEHOLDER in command or _is_control(link, command):
@@ -408,13 +411,14 @@ def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_
                 mode, phrases = required_phrases(objective)
                 check['required_shown'] = phrases_shown(mode, phrases, '\n'.join(succeeded))
                 check['verified'] = bool(check['verified'] and check['required_shown'])
-            for link, link_id, status, output in zip(batch, link_ids, statuses, outputs):
+            for link, link_id, status, output, raw in zip(batch, link_ids, statuses, outputs, raws):
                 record_check = check if status == OK_STATUS else None
                 _log(steps, step, link, {**choice_base, 'tactic': link.tactic}, status, output, link_id=link_id,
                      check=record_check)
-                # Pass successful step output to HexStrike for hash extraction / cracking.
-                if hexstrike is not None and status in (OK_STATUS, 1) and output:
-                    hexstrike.process_step(output, path_id)
+                # Pass the RAW step output to HexStrike (not the 300-char `output` summary logged above):
+                # hash lines are often preceded by a banner that would otherwise push them past the cut.
+                if hexstrike is not None and status in (OK_STATUS, 1) and raw:
+                    hexstrike.process_step(raw, path_id)
             log(f'step {step}: ' + '; '.join(f'[{link.tactic}] {link.name or link.ability_id} -> {status}'
                                               for link, status in zip(batch, statuses)))
             human = [status for status in statuses if status in HUMAN_STATUSES]

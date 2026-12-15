@@ -355,9 +355,10 @@ def _caldera_run_parallel(client, C, make_rl_chooser=None):
     mode_label = f'RL + LLM — parallel (Recon/Pivot/Impact)' if make_rl_chooser else f'LLM only — parallel (Recon/Pivot/Impact)'
     print(f'\n=== PARALLEL PATHS: 3 concurrent paths ({mode_label}) ===')
     print('Tactic domains:')
-    print('  Path 0 (Recon)  : collection, defense-evasion, execution')
+    print('  Path 0 (Recon)  : collection, defense-evasion, execution, command-and-control, initial-access')
     print('  Path 1 (Pivot)  : lateral-movement, persistence, execution, credential-access')
-    print('  Path 2 (Impact) : impact, privilege-escalation, credential-access')
+    print('  Path 2 (Impact) : impact, privilege-escalation, credential-access, exfiltration')
+    print("  ('multiple'-tagged abilities are offered to all 3 paths; they are not tied to one domain)")
     print('\nSelect the Caldera agent to use for all 3 paths:')
     agent = _choose_agent(client)
     if agent is None:
