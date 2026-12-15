@@ -49,6 +49,30 @@ KEYWORDS = {
 STOPWORDS = frozenset({'dan', 'yang', 'untuk', 'dengan', 'lalu', 'ini', 'itu', 'dari', 'pada', 'agar', 'bisa', 'harus',
                        'tujuan', 'rencana', 'langkah', 'tercapai', 'pastikan', 'cara', 'the', 'and', 'for', 'with'})
 
+# A phrase seen in recent step output -> extra shortlist terms, so the ability that would clear that
+# specific blocker is offered even when the operator's objective never named it. Without this, the
+# shortlist is blind to anything that happens mid-run: an objective about dumping credentials never
+# mentions "antivirus", so a repeated "blocked by your antivirus" never surfaces a defense-evasion
+# ability such as "Disable Windows Defender" -- the LLM is never even shown it as an option, no matter
+# how many times the block repeats. Keys are matched as a case-insensitive substring of the recent
+# history text (memory.history_text()); keep them as the literal phrases real tool output uses.
+HISTORY_HINTS = {
+    'blocked by your antivirus': ('defender', 'antivirus', 'disable', 'evasion', 'bypass', 'protection', 'amsi'),
+    'malicious content': ('defender', 'antivirus', 'disable', 'evasion', 'bypass', 'protection', 'amsi'),
+    'access is denied': ('privilege', 'elevate', 'elevation', 'escalation', 'admin', 'administrator', 'system'),
+    'requires elevation': ('privilege', 'elevate', 'elevation', 'escalation', 'admin', 'administrator', 'system'),
+}
+
+
+def history_hint_terms(history_text):
+    """Extra shortlist terms triggered by a known blocker phrase in recent output. See HISTORY_HINTS."""
+    text = (history_text or '').lower()
+    terms = set()
+    for phrase, hints in HISTORY_HINTS.items():
+        if phrase in text:
+            terms.update(hints)
+    return terms
+
 _THINK = re.compile(r'<think>.*?</think>', re.S | re.I)
 _ACTION = re.compile(r'ACTION:\s*(\d+)', re.I)
 _ACTION_ANY = re.compile(r'ACTION:\s*(\d+|STOP)', re.I)
@@ -113,23 +137,26 @@ def parse_plan(text):
     return steps
 
 
-def objective_terms(objective, plan=()):
-    """Words that describe what is wanted: the objective and the plan, in English and in Indonesian."""
+def objective_terms(objective, plan=(), history_text=''):
+    """Words that describe what is wanted: the objective and the plan, in English and in Indonesian,
+    plus any terms a recent blocker in history_text pulls in (see HISTORY_HINTS)."""
     text = ' '.join([objective or ''] + list(plan or []))
     terms = set()
     for token in re.findall(r'[a-z0-9]+', text.lower()):
         if len(token) >= 3 and token not in STOPWORDS:
             terms.add(token)
         terms.update(KEYWORDS.get(token, ()))
+    terms.update(history_hint_terms(history_text))
     return terms
 
 
-def shortlist(links, objective, plan=(), size=SHORTLIST_SIZE):
+def shortlist(links, objective, plan=(), size=SHORTLIST_SIZE, history_text=''):
     """The abilities to show the planner in this step: only those whose name, technique or tactic matches the objective
-    or the plan, best match first, at most ``size``. Abilities that match nothing are not shown, so that an unrelated
+    or the plan (widened by history_text, see HISTORY_HINTS), best match first, at most ``size``.
+    Abilities that match nothing are not shown, so that an unrelated
     action (for example a persistence change) is not offered by accident. Only when nothing matches, a few abilities
     from each tactic are shown, one tactic at a time. The order is the same for the same input."""
-    terms = objective_terms(objective, plan)
+    terms = objective_terms(objective, plan, history_text=history_text)
     scored = []
     for index, link in enumerate(links):
         text = f'{link.name} {link.technique_id} {link.tactic}'.lower()

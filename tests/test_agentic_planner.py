@@ -13,7 +13,7 @@ from pathlib import Path
 from red.caldera.agent_loop import offered_links, run_agentic
 from red.caldera.models import PotentialLink
 from red.caldera.planner import (DATA_LABEL, SHORTLIST_FALLBACK, SHORTLIST_SIZE, build_choice_prompt, build_plan_prompt, phrases_shown, required_phrases,
-                                 evidence_in_output, notes_text, objective_terms, parse_batch, parse_done, parse_plan,
+                                 evidence_in_output, history_hint_terms, notes_text, objective_terms, parse_batch, parse_done, parse_plan,
                                  shortlist)
 from red.llm import FakeLLM
 
@@ -168,6 +168,32 @@ class ShortlistTests(unittest.TestCase):
         unrelated = [_link(f'u{i}', f'Create file {i}', tactic='persistence') for i in range(10)]
         shown = shortlist(unrelated + matching, 'Hentikan layanan Spooler', [])
         self.assertEqual([link.ability_id for link in shown], ['m0', 'm1', 'm2'])
+
+    def test_an_antivirus_block_in_history_surfaces_defense_evasion(self):
+        # Objective never mentions antivirus/defender, so without the history hint this ability would
+        # never be shown at all -- the LLM would never even see it as an option, no matter how many
+        # times the block repeats.
+        links = [_link('dump', 'Dump SAM-File for NTLM Hashes', tactic='credential-access'),
+                 _link('evade', 'Disable Windows Defender All', tactic='defense-evasion')]
+        objective = 'Dump any credentials or password hashes available.'
+        self.assertEqual([l.ability_id for l in shortlist(links, objective, [])], ['dump'])
+        blocked_history = 'step 2: ... status=1 output="blocked by your antivirus software"'
+        shown = shortlist(links, objective, [], history_text=blocked_history)
+        self.assertIn('evade', [l.ability_id for l in shown])
+
+    def test_access_denied_in_history_surfaces_privilege_escalation(self):
+        links = [_link('dump', 'Dump SAM-File for NTLM Hashes', tactic='credential-access'),
+                 _link('uac', 'Bypass UAC via Token Manipulation', tactic='privilege-escalation')]
+        objective = 'Dump any credentials or password hashes available.'
+        self.assertEqual([l.ability_id for l in shortlist(links, objective, [])], ['dump'])
+        denied_history = 'step 2: ... status=1 output="Access is denied"'
+        shown = shortlist(links, objective, [], history_text=denied_history)
+        self.assertIn('uac', [l.ability_id for l in shown])
+
+    def test_no_matching_phrase_means_no_extra_terms(self):
+        self.assertEqual(history_hint_terms('a perfectly ordinary successful step'), set())
+        self.assertEqual(history_hint_terms(''), set())
+        self.assertEqual(history_hint_terms(None), set())
 
     def test_the_list_never_exceeds_its_size(self):
         links = [_link(f'm{i}', f'Stop service {i}') for i in range(60)]

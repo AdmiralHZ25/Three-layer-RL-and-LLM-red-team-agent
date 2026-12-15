@@ -285,9 +285,9 @@ def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_
             if not links:
                 summary['stop'] = 'objective_unverified' if verifying else 'no_allowed_candidate'
                 break
-            short = shortlist(links, objective, plan, SHORTLIST_SIZE)
-            notes = notes_text(memory.facts)
             history = memory.history_text()
+            short = shortlist(links, objective, plan, SHORTLIST_SIZE, history_text=history)
+            notes = notes_text(memory.facts)
 
             # RL gate (solution overview, figure 6): when the Confidence Gate passes, the RL action is the step's action
             # and the LLM is not asked.
@@ -444,7 +444,7 @@ def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_
                     memory.mask(offered_links(client.get_all_candidates(op_id, paw), frozenset(blocked),
                                              tactic_whitelist=tactic_whitelist, curated_ids=curated_ids,
                                              agent_privilege=agent_privilege)),
-                    objective, plan, SHORTLIST_SIZE,
+                    objective, plan, SHORTLIST_SIZE, history_text=memory.history_text(),
                 )
                 experience_recorder.close_batch(
                     list(zip(statuses, facts_gained)), next_links=next_links_for_exp, next_tick=step + 1,
