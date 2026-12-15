@@ -155,3 +155,31 @@ class CalderaExperienceRecorder:
         data = np.load(str(path), allow_pickle=False)
         d = {k: data[k] for k in data.files if k != 'meta'}
         return unpack_transitions(d)
+
+
+def merge_into_experience_pool(pool_path, new_paths, log=print):
+    """Merge one or more newly-saved experience.npz files into ``pool_path`` (the .npz menu h /
+    retrain.py fine-tunes from). Shared by every caller that records real experience -- run_menu.py
+    (single-path, parallel and their probes) and batch_collect.py -- so every one of them feeds the
+    same pool the same way; a run whose experience never reaches this file sits unused by the next
+    fine-tune. No-op when new_paths is empty or none of the given files exist.
+    """
+    new_paths = [Path(p) for p in new_paths if Path(p).exists()]
+    if not new_paths:
+        return
+    pool_path = Path(pool_path)
+    arrays = {}
+    if pool_path.exists():
+        m = np.load(pool_path, allow_pickle=True)
+        arrays = {k: m[k] for k in m.files}
+    for ep in new_paths:
+        n = np.load(ep, allow_pickle=True)
+        if not arrays:
+            arrays = {k: n[k] for k in n.files}
+        else:
+            for k in ('feature', 'reward', 'done', 'duration', 'mask', 'next_count', 'next_feat'):
+                arrays[k] = np.concatenate([arrays[k], n[k]])
+    pool_path.parent.mkdir(parents=True, exist_ok=True)
+    np.savez(pool_path, **arrays)
+    total = np.load(pool_path)['feature'].shape[0]
+    log(f'{pool_path.name} updated → {total} transitions total')

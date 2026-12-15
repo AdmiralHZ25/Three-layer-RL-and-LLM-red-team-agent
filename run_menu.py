@@ -338,29 +338,11 @@ def _load_rl_chooser():
 
 
 def _merge_into_experience_pool(new_paths, log=print):
-    """Merge one or more newly-saved experience.npz files into runs/experience_merged.npz, the pool
-    menu h fine-tunes from. Used after BOTH single-path and parallel runs, so every recorded run
-    contributes to the next fine-tune instead of sitting unused in its own run folder (single-path
-    runs used to be silently left out of the pool). No-op when new_paths is empty or none exist."""
-    new_paths = [Path(p) for p in new_paths if Path(p).exists()]
-    if not new_paths:
-        return
-    import numpy as np
-    merged_path = ROOT / 'runs' / 'experience_merged.npz'
-    arrays = {}
-    if merged_path.exists():
-        m = np.load(merged_path, allow_pickle=True)
-        arrays = {k: m[k] for k in m.files}
-    for ep in new_paths:
-        n = np.load(ep, allow_pickle=True)
-        if not arrays:
-            arrays = {k: n[k] for k in n.files}
-        else:
-            for k in ('feature', 'reward', 'done', 'duration', 'mask', 'next_count', 'next_feat'):
-                arrays[k] = np.concatenate([arrays[k], n[k]])
-    np.savez(merged_path, **arrays)
-    total = np.load(merged_path)['feature'].shape[0]
-    log(f'experience_merged.npz updated → {total} transitions total')
+    """Merge newly-saved experience.npz files into runs/experience_merged.npz. Thin wrapper over
+    red.caldera.experience.merge_into_experience_pool (shared with batch_collect.py) kept under this
+    name since every call site in this file already uses it."""
+    from red.caldera.experience import merge_into_experience_pool
+    merge_into_experience_pool(ROOT / 'runs' / 'experience_merged.npz', new_paths, log=log)
 
 
 def _caldera_run_parallel(client, C, make_rl_chooser=None):
@@ -373,9 +355,6 @@ def _caldera_run_parallel(client, C, make_rl_chooser=None):
     make_rl_chooser: callable() -> a fresh RlChooser per path, or None for LLM-only paths.
     Requires OLLAMA_NUM_PARALLEL=3 on the Ollama server for true parallel LLM inference.
     """
-    from red.caldera.client import CalderaClient, CalderaError
-    from red.caldera.multi_agent import run_multi_agentic
-    from red.caldera.mcp_server import SharedMemoryHub, DEFAULT_ASSIGNMENTS, serve_mcp
     from red.caldera.action_scope import FORBIDDEN_NAME_WORDS, FORBIDDEN_TACTICS
     from red.llm import make_llm, make_llm_api
 
@@ -403,11 +382,9 @@ def _caldera_run_parallel(client, C, make_rl_chooser=None):
         print('Cancelled. Nothing sent.')
         return
 
-    run_root = ROOT / 'runs' / 'caldera'
-    stop_file = run_root / 'STOP'
-    run_dir = run_root / ('parallel_' + datetime.now().strftime('%Y%m%d-%H%M%S'))
     llm = make_llm()
     llm_api = make_llm_api()   # Layer 3 cascade fallback; None (off) unless RED_LLM_API_KEY/_MODEL are set
+    stop_file = ROOT / 'runs' / 'caldera' / 'STOP'
 
     print('\nSummary')
     for i, (agent, domain) in enumerate(zip(agents, ('Recon', 'Pivot', 'Impact'))):
@@ -427,12 +404,36 @@ def _caldera_run_parallel(client, C, make_rl_chooser=None):
     if input('Type 1 to run, Enter to cancel: ').strip() != '1':
         print('Cancelled. Nothing sent.')
         return
+    use_mcp_server = input('Start MCP HTTP server for hub tools? (y = yes, Enter = no): ').strip().lower() == 'y'
+
+    run_parallel_session(client, C, agents, objective, llm, llm_api, make_rl_chooser=make_rl_chooser,
+                         use_mcp_server=use_mcp_server)
+
+
+def run_parallel_session(client, C, agents, objective, llm, llm_api, make_rl_chooser=None,
+                         use_mcp_server=False, run_label='parallel', log=print):
+    """The non-interactive core of a 3-path parallel run: probe, coordinator plan (grounded in the
+    probe's facts), execute, merge experience into the pool. No input() calls -- callable from both
+    the interactive menu (_caldera_run_parallel, above) and batch_collect.py with pre-resolved
+    agents/objective/llm/llm_api, so the two never drift apart. Returns run_multi_agentic's result.
+
+    agents: the 3-element list used by each path (same agent repeated 3x in the interactive menu;
+    batch_collect.py does the same -- Caldera Phase 2 here is single-target, one live agent).
+    """
+    from red.caldera.client import CalderaClient
+    from red.caldera.multi_agent import run_multi_agentic
+    from red.caldera.mcp_server import SharedMemoryHub, DEFAULT_ASSIGNMENTS, serve_mcp
+    from red.caldera.probe import run_probe
+    from red.caldera.experience import CalderaExperienceRecorder
+    from red.hexstrike import HexStrikeIntegration
+
+    run_root = ROOT / 'runs' / 'caldera'
+    stop_file = run_root / 'STOP'
+    run_dir = run_root / (f'{run_label}_' + datetime.now().strftime('%Y%m%d-%H%M%S'))
+    lab_hosts = tuple({agent['host'] for agent in agents})
 
     def make_client():
-        from red.caldera.client import CalderaClient
         return CalderaClient()
-
-    lab_hosts = tuple({agent['host'] for agent in agents})
 
     # Remove a stale STOP file from a previous run before the probe's own loop checks it.
     if stop_file.exists():
@@ -441,8 +442,6 @@ def _caldera_run_parallel(client, C, make_rl_chooser=None):
     # Probe first: a short recon-only pass (Recon-domain abilities only, stops once it has found a
     # few new facts) grounds the coordinator plan in what is actually on the target, instead of
     # writing it blind from the objective text alone. See red.caldera.probe.
-    from red.caldera.probe import run_probe
-    from red.caldera.experience import CalderaExperienceRecorder
     probe_rl = make_rl_chooser() if make_rl_chooser else None
     probe_exp = CalderaExperienceRecorder(max_steps=C.CALDERA_RUN_MAX_STEPS, heads=5)
     # A sibling directory, not nested under run_dir: run_multi_agentic creates run_dir itself
@@ -451,12 +450,12 @@ def _caldera_run_parallel(client, C, make_rl_chooser=None):
     probe_facts, probe_summary = run_probe(
         make_client(), llm, objective, agents[0]['paw'], lab_hosts, probe_dir, stop_file,
         curated_ids=_CURATED_IDS, agent_privilege=agents[0].get('privilege'), rl_chooser=probe_rl,
-        experience_recorder=probe_exp, llm_api=llm_api,
+        experience_recorder=probe_exp, llm_api=llm_api, log=log,
     )
     if probe_exp.transitions:
         probe_exp_path = probe_dir / 'experience.npz'
         probe_exp.save(probe_exp_path)
-        _merge_into_experience_pool([probe_exp_path])
+        _merge_into_experience_pool([probe_exp_path], log=log)
 
     # Build tasks: same objective for every path; each uses a different paw and tactic whitelist.
     tasks = [(objective, agent['paw']) for agent in agents]
@@ -467,20 +466,18 @@ def _caldera_run_parallel(client, C, make_rl_chooser=None):
     hub = SharedMemoryHub()
     for kind, value in probe_facts:
         hub.write(kind, value, 0)
-    use_mcp_server = input('Start MCP HTTP server for hub tools? (y = yes, Enter = no): ').strip().lower() == 'y'
     if use_mcp_server:
         serve_mcp(hub)
-        print('MCP server started at http://127.0.0.1:8765  (tools: shared_memory_read/write, '
-              'set_stop_signal, get_stop_signal, list_tactic_domains)')
+        log('MCP server started at http://127.0.0.1:8765  (tools: shared_memory_read/write, '
+            'set_stop_signal, get_stop_signal, list_tactic_domains)')
 
     # One experience recorder per path so RL can learn from all 3 paths.
     exp_recorders = [CalderaExperienceRecorder(max_steps=C.CALDERA_RUN_MAX_STEPS, heads=5)
                      for _ in range(len(tasks))]
 
-    from red.hexstrike import HexStrikeIntegration
     hexstrike = HexStrikeIntegration(hub=hub, lab_hosts=lab_hosts)
 
-    print('\nStarting parallel paths. Steps from all paths are printed below.')
+    log('\nStarting parallel paths. Steps from all paths are printed below.')
     result = run_multi_agentic(
         make_client=make_client,
         llm=llm,
@@ -500,29 +497,30 @@ def _caldera_run_parallel(client, C, make_rl_chooser=None):
         hexstrike=hexstrike,
         agent_privilege=agents[0].get('privilege'),
         coordinator_plan_facts=probe_facts,
+        log=log,
     )
 
     winner = result['winner']
     elapsed = result['elapsed_s']
     hub_final = result['hub']
-    print(f'\nParallel run finished in {elapsed:.1f}s.')
+    log(f'\nParallel run finished in {elapsed:.1f}s.')
     if winner is not None:
         w = result['summaries'][winner]
         domain = ('Recon', 'Pivot', 'Impact')[winner]
-        print(f'Winner: Path {winner} ({domain}) — evidence: {w.get("evidence")}')
+        log(f'Winner: Path {winner} ({domain}) — evidence: {w.get("evidence")}')
     else:
-        print('No path reached the objective.')
+        log('No path reached the objective.')
     for i, (s, domain) in enumerate(zip(result['summaries'], ('Recon', 'Pivot', 'Impact'))):
         if s is None:
             continue
         status = 'REACHED' if s.get('objective_reached') else s.get('stop', 'unknown')
-        print(f'  Path {i} ({domain:<6}): steps_sent={s.get("steps_sent", 0)}  stop={status}')
+        log(f'  Path {i} ({domain:<6}): steps_sent={s.get("steps_sent", 0)}  stop={status}')
         if s.get('error'):
-            print(f'    ERROR: {s["error"]}')
+            log(f'    ERROR: {s["error"]}')
     hub_status = hub_final.status()
-    print(f'Logs: {run_dir}')
-    print(f'Shared facts pool: {hub_status["facts_count"]} entries  '
-          f'(winner path: {hub_status["winner"]})')
+    log(f'Logs: {run_dir}')
+    log(f'Shared facts pool: {hub_status["facts_count"]} entries  '
+        f'(winner path: {hub_status["winner"]})')
 
     # Save each path's experience and merge into the shared pool.
     new_files = []
@@ -531,8 +529,9 @@ def _caldera_run_parallel(client, C, make_rl_chooser=None):
             ep = run_dir / f'path_{i}' / 'experience.npz'
             rec.save(ep)
             new_files.append(ep)
-            print(f'  Path {i} experience: {len(rec.transitions)} transitions → {ep.relative_to(ROOT)}')
-    _merge_into_experience_pool(new_files)
+            log(f'  Path {i} experience: {len(rec.transitions)} transitions → {ep.relative_to(ROOT)}')
+    _merge_into_experience_pool(new_files, log=log)
+    return result
 
 
 def caldera_run():
@@ -540,11 +539,9 @@ def caldera_run():
     from what the server offers, inside the scope. One confirmation (1) starts the run. Nothing is asked during the run."""
     from red import config as C
     from red.caldera.action_scope import FORBIDDEN_NAME_WORDS, FORBIDDEN_TACTICS
-    from red.caldera.agent_loop import run_agentic
     from red.caldera.client import CalderaClient, CalderaError
     from red.caldera.run_plan import check_run_settings
     from red.caldera.scope import ScopeViolation
-    from red.llm import make_llm, make_llm_api
     print('\n=== AUTONOMOUS OPERATION: RED agent picks each action ===')
     print('Caldera server must be running.')
     if not C.CALDERA_URL or not C.CALDERA_API_KEY:
@@ -609,89 +606,109 @@ def caldera_run():
         if input('Type 1 to run, Enter to cancel: ').strip() != '1':
             print('Cancelled. Nothing sent.')
             return
-        # Used only for this run: the check in client.check_paw reads these settings.
-        C.CALDERA_PAW = agent['paw']
-        C.CALDERA_LAB_HOSTS = (agent['host'],)
-        os.environ['CALDERA_PAW'] = agent['paw']
-        os.environ['CALDERA_LAB_HOSTS'] = agent['host']
-        from red import config as _rc
-        _rc.CALDERA_PAW = agent['paw']
-        _rc.CALDERA_LAB_HOSTS = (agent['host'],)
-        client.check_paw(C.CALDERA_PAW)
-        llm = make_llm()
-        llm_api = make_llm_api()   # Layer 3 cascade fallback; None (off) unless RED_LLM_API_KEY/_MODEL are set
-        print(f'Layer 3 (API LLM): {llm_api.model if llm_api else "off (RED_LLM_API_KEY/RED_LLM_API_MODEL not set)"}')
-        run_dir = run_root / datetime.now().strftime('%Y%m%d-%H%M%S')
-
-        # Optionally record experiences for later RL fine-tuning (menu h).
-        record_exp = input('Record experience for RL fine-tuning? (y/Enter = yes, n = no): ').strip().lower()
-        experience_recorder = None
-        probe_exp = None
-        if record_exp != 'n':
-            from red.caldera.experience import CalderaExperienceRecorder
-            experience_recorder = CalderaExperienceRecorder(max_steps=C.CALDERA_RUN_MAX_STEPS, heads=5)
-            probe_exp = CalderaExperienceRecorder(max_steps=C.CALDERA_RUN_MAX_STEPS, heads=5)
-            print('Experience will be recorded to experience.npz in the run folder.')
-
-        if _CURATED_IDS:
-            print(f'  curated   : {len(_CURATED_IDS)} Windows ATT&CK abilities (filtered from Caldera YAML)')
-        from red.hexstrike.integration import HexStrikeIntegration
-        hexstrike = HexStrikeIntegration(hub=None, lab_hosts=C.CALDERA_LAB_HOSTS, log=print)
-
-        # Probe first: a short recon-only pass grounds the plan in what is actually on the target
-        # (run_agentic writes its own plan from seed_facts below), instead of writing it blind from
-        # the objective text alone. See red.caldera.probe. Comparison baseline for the parallel
-        # architecture: same probe-then-plan treatment as _caldera_run_parallel, for a fair timing
-        # comparison between single-path and parallel.
-        from red.caldera.probe import run_probe
-        probe_dir = run_root / (run_dir.name + '_probe')
-        probe_facts, probe_summary = run_probe(
-            client, llm, objective, C.CALDERA_PAW, C.CALDERA_LAB_HOSTS, probe_dir, run_root / 'STOP',
-            curated_ids=_CURATED_IDS, agent_privilege=agent.get('privilege'), rl_chooser=rl_chooser,
-            experience_recorder=probe_exp, llm_api=llm_api,
-        )
-        if probe_exp is not None and probe_exp.transitions:
-            probe_exp_path = probe_dir / 'experience.npz'
-            probe_exp.save(probe_exp_path)
-            _merge_into_experience_pool([probe_exp_path])
-
-        print('\nStarting. Each step is printed below.')
-        summary = run_agentic(client, llm, objective, C.CALDERA_PAW, C.CALDERA_LAB_HOSTS, run_dir,
-                              stop_file=run_root / 'STOP', max_steps=C.CALDERA_RUN_MAX_STEPS,
-                              max_seconds=C.CALDERA_RUN_MAX_SECONDS,
-                              max_failures=C.CALDERA_MAX_CONSECUTIVE_FAILURES,
-                              rl_chooser=rl_chooser,
-                              experience_recorder=experience_recorder,
-                              llm_api=llm_api,
-                              curated_ids=_CURATED_IDS,
-                              hexstrike=hexstrike,
-                              agent_privilege=agent.get('privilege'),
-                              seed_facts=probe_facts)
-
-        if experience_recorder is not None and experience_recorder.transitions:
-            exp_path = run_dir / 'experience.npz'
-            experience_recorder.save(exp_path)
-            print(f'Experience saved: {len(experience_recorder.transitions)} transitions → {exp_path}')
-            _merge_into_experience_pool([exp_path])
-            if use_rl and summary['llm_actions'] > 0:
-                from red.caldera.retrain import retrain_after_run
-                candidate = retrain_after_run(run_root, GENERAL_CKPT, run_dir / 'general_after_run.pt')
-                print('Automatic retraining (step 10): ' + (
-                    f'candidate saved to {candidate}' if candidate else 'not enough transitions, nothing saved'))
-        elif experience_recorder is not None:
-            print('No transitions recorded (techniques not mapped to CAGE-4).')
-
-        if summary['objective_reached']:
-            print(f"\nDone. Objective achieved. Evidence from output: {summary['evidence']}")
-        else:
-            print(f"\nDone. Objective not achieved. Steps sent: {summary['steps_sent']}. "
-                  f"Stop reason: {summary['stop']}.")
-        print(f'Log: {run_dir}')
-        print('Operation closed on Caldera. Caldera can run cleanup for actions already executed.')
+        record_exp = input('Record experience for RL fine-tuning? (y/Enter = yes, n = no): ').strip().lower() != 'n'
+        run_single_session(client, C, agent, objective, use_rl=use_rl, rl_chooser=rl_chooser,
+                           record_experience=record_exp)
     except (CalderaError, ScopeViolation, ValueError) as exc:
         print(f'Stopped: {exc}')
     except KeyboardInterrupt:
         print('\nInterrupted.')
+
+
+def run_single_session(client, C, agent, objective, use_rl=False, rl_chooser=None,
+                       record_experience=True, run_label=None, log=print):
+    """The non-interactive core of a single-path run: probe, plan grounded in the probe's facts
+    (via seed_facts), execute, merge experience into the pool, auto-retrain if RL was used. No
+    input() calls -- callable from both the interactive menu (caldera_run, above) and
+    batch_collect.py with a pre-resolved agent/objective, so the two never drift apart.
+
+    This is a comparison-only timing baseline against the parallel architecture (see
+    run_parallel_session) -- not an alternative mode the agent chooses between.
+    Returns run_agentic's summary dict.
+    """
+    from red.caldera.agent_loop import run_agentic
+    from red.caldera.experience import CalderaExperienceRecorder
+    from red.caldera.probe import run_probe
+    from red.hexstrike.integration import HexStrikeIntegration
+    from red.llm import make_llm, make_llm_api
+
+    run_root = ROOT / 'runs' / 'caldera'
+    # Used only for this run: the check in client.check_paw reads these settings.
+    C.CALDERA_PAW = agent['paw']
+    C.CALDERA_LAB_HOSTS = (agent['host'],)
+    os.environ['CALDERA_PAW'] = agent['paw']
+    os.environ['CALDERA_LAB_HOSTS'] = agent['host']
+    from red import config as _rc
+    _rc.CALDERA_PAW = agent['paw']
+    _rc.CALDERA_LAB_HOSTS = (agent['host'],)
+    client.check_paw(C.CALDERA_PAW)
+    llm = make_llm()
+    llm_api = make_llm_api()   # Layer 3 cascade fallback; None (off) unless RED_LLM_API_KEY/_MODEL are set
+    log(f'Layer 3 (API LLM): {llm_api.model if llm_api else "off (RED_LLM_API_KEY/RED_LLM_API_MODEL not set)"}')
+    run_dir = run_root / (run_label or datetime.now().strftime('%Y%m%d-%H%M%S'))
+
+    experience_recorder = None
+    probe_exp = None
+    if record_experience:
+        experience_recorder = CalderaExperienceRecorder(max_steps=C.CALDERA_RUN_MAX_STEPS, heads=5)
+        probe_exp = CalderaExperienceRecorder(max_steps=C.CALDERA_RUN_MAX_STEPS, heads=5)
+        log('Experience will be recorded to experience.npz in the run folder.')
+
+    if _CURATED_IDS:
+        log(f'  curated   : {len(_CURATED_IDS)} Windows ATT&CK abilities (filtered from Caldera YAML)')
+    hexstrike = HexStrikeIntegration(hub=None, lab_hosts=C.CALDERA_LAB_HOSTS, log=log)
+
+    # Probe first: a short recon-only pass grounds the plan in what is actually on the target
+    # (run_agentic writes its own plan from seed_facts below), instead of writing it blind from
+    # the objective text alone. See red.caldera.probe. Comparison baseline for the parallel
+    # architecture: same probe-then-plan treatment as run_parallel_session, for a fair timing
+    # comparison between single-path and parallel.
+    probe_dir = run_root / (run_dir.name + '_probe')
+    probe_facts, probe_summary = run_probe(
+        client, llm, objective, C.CALDERA_PAW, C.CALDERA_LAB_HOSTS, probe_dir, run_root / 'STOP',
+        curated_ids=_CURATED_IDS, agent_privilege=agent.get('privilege'), rl_chooser=rl_chooser,
+        experience_recorder=probe_exp, llm_api=llm_api, log=log,
+    )
+    if probe_exp is not None and probe_exp.transitions:
+        probe_exp_path = probe_dir / 'experience.npz'
+        probe_exp.save(probe_exp_path)
+        _merge_into_experience_pool([probe_exp_path], log=log)
+
+    log('\nStarting. Each step is printed below.')
+    summary = run_agentic(client, llm, objective, C.CALDERA_PAW, C.CALDERA_LAB_HOSTS, run_dir,
+                          stop_file=run_root / 'STOP', max_steps=C.CALDERA_RUN_MAX_STEPS,
+                          max_seconds=C.CALDERA_RUN_MAX_SECONDS,
+                          max_failures=C.CALDERA_MAX_CONSECUTIVE_FAILURES,
+                          rl_chooser=rl_chooser,
+                          experience_recorder=experience_recorder,
+                          llm_api=llm_api,
+                          curated_ids=_CURATED_IDS,
+                          hexstrike=hexstrike,
+                          agent_privilege=agent.get('privilege'),
+                          seed_facts=probe_facts,
+                          log=log)
+
+    if experience_recorder is not None and experience_recorder.transitions:
+        exp_path = run_dir / 'experience.npz'
+        experience_recorder.save(exp_path)
+        log(f'Experience saved: {len(experience_recorder.transitions)} transitions → {exp_path}')
+        _merge_into_experience_pool([exp_path], log=log)
+        if use_rl and summary['llm_actions'] > 0:
+            from red.caldera.retrain import retrain_after_run
+            candidate = retrain_after_run(run_root, GENERAL_CKPT, run_dir / 'general_after_run.pt')
+            log('Automatic retraining (step 10): ' + (
+                f'candidate saved to {candidate}' if candidate else 'not enough transitions, nothing saved'))
+    elif experience_recorder is not None:
+        log('No transitions recorded (techniques not mapped to CAGE-4).')
+
+    if summary['objective_reached']:
+        log(f"\nDone. Objective achieved. Evidence from output: {summary['evidence']}")
+    else:
+        log(f"\nDone. Objective not achieved. Steps sent: {summary['steps_sent']}. "
+            f"Stop reason: {summary['stop']}.")
+    log(f'Log: {run_dir}')
+    log('Operation closed on Caldera. Caldera can run cleanup for actions already executed.')
+    return summary
 
 
 def caldera_retrain():
