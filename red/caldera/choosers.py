@@ -19,6 +19,7 @@ from red.llm import AcceptanceGate
 from .executor import build_link_prompt
 from .features import caldera_features
 from .mapping import tactic_class
+from .stage_router import category_of
 
 MODES = ('llm', 'rl', 'rl+llm')
 
@@ -87,11 +88,12 @@ class RlChooser:
 class MultiRlChooser:
     """Multi-RL layer for the Caldera loop: several stage specialists instead of one general agent.
 
-    ``agents`` is a dict stage -> MultiHeadDDQNAgent (e.g. {'general','recon','advance','impact'}). The loop
-    gives no stage, so each step the chooser routes by itself: the specialist whose best main-head Q over the
-    mapped candidates is highest ("most confident here") is used for both the Confidence Gate pick and the
-    Acceptance Gate vote. Routing is recomputed deterministically in choose() and vote() from the same inputs,
-    so they always agree. Drop-in for RlChooser: identical choose()/vote() signatures.
+    ``agents`` is a dict stage -> MultiHeadDDQNAgent, e.g. {'general','recon','advance','impact'}.
+
+    The stage comes from the stage router (red/caldera/stage_router.py) and is passed to choose()/vote(). Then only
+    the candidates of that category are eligible, and the specialist of that category (or the general agent when
+    that specialist is not loaded) scores them. Without a stage (older callers), the specialist with the highest
+    main-head Q over all candidates is used (max-Q), as before.
     """
 
     def __init__(self, agents, theta, delta):
@@ -100,36 +102,53 @@ class MultiRlChooser:
         self.agents = dict(agents)
         self.gate = ConfidenceGate(theta, delta)
 
-    def _route(self, links, tick, horizon):
+    def _specialist(self, stage):
+        """(key, agent) for a category: its own specialist, else the general agent, else (None, None)."""
+        if stage in self.agents:
+            return stage, self.agents[stage]
+        if 'general' in self.agents:
+            return 'general', self.agents['general']
+        return None, None
+
+    def _route(self, links, tick, horizon, stage=None):
         """Return (routed_stage, agent, eligible_idx, q_matrix, tactics) or (None, None, [], None, [])."""
+        if stage is not None:
+            eligible = [i for i, l in enumerate(links) if tactic_class(l.tactic) and category_of(l.tactic) == stage]
+            routed, agent = self._specialist(stage)
+            if not eligible or agent is None:
+                return None, None, [], None, []
+            tactics = [tactic_class(links[i].tactic) for i in eligible]
+            feats = np.stack([caldera_features(t, tick, horizon) for t in tactics])
+            qm = agent.q_matrix(feats).detach().cpu().numpy().astype(np.float64)
+            return routed, agent, eligible, qm, tactics
         eligible = [i for i, l in enumerate(links) if tactic_class(l.tactic)]
         if not eligible:
             return None, None, [], None, []
         tactics = [tactic_class(links[i].tactic) for i in eligible]
         feats = np.stack([caldera_features(t, tick, horizon) for t in tactics])
         best = None   # (score, stage, agent, qm)
-        for stage, agent in self.agents.items():
+        for key, agent in self.agents.items():
             qm = agent.q_matrix(feats).detach().cpu().numpy().astype(np.float64)
             score = float(qm[:, agent.cfg.main_head].max())
             if best is None or score > best[0]:
-                best = (score, stage, agent, qm)
-        _, stage, agent, qm = best
-        return stage, agent, eligible, qm, tactics
+                best = (score, key, agent, qm)
+        _, key, agent, qm = best
+        return key, agent, eligible, qm, tactics
 
     def choose(self, links, stage=None, tick=0, horizon=1, history=None):
-        routed, agent, eligible, qm, tactics = self._route(links, tick, horizon)
+        routed, agent, eligible, qm, tactics = self._route(links, tick, horizon, stage)
         if not eligible:
-            return None, {'source': 'rl_no_mapped_candidate'}
+            return None, {'source': 'rl_no_mapped_candidate', 'stage': stage}
         d = self.gate.decide(qm, agent.cfg.main_head)
         pick = d['action']
-        info = {'source': 'RL', 'stage': routed, 'tactic': tactics[pick], 'tau': d['tau'],
+        info = {'source': 'RL', 'stage': routed, 'requested_stage': stage, 'tactic': tactics[pick], 'tau': d['tau'],
                 'sigma': d['sigma'], 'gate_passed': d['passed']}
         return eligible[pick], info
 
-    def vote(self, links, index, tick=0, horizon=1):
+    def vote(self, links, index, tick=0, horizon=1, stage=None):
         """Acceptance Gate using the routed specialist's heads: at least half must rank a candidate of the SAME
         tactic class as ``index`` first (RL decides the tactic, the LLM the exact action+target)."""
-        routed, agent, eligible, qm, tactics = self._route(links, tick, horizon)
+        routed, agent, eligible, qm, tactics = self._route(links, tick, horizon, stage)
         if not eligible or index not in eligible:
             return {'accepted': False, 'mapped': False, 'votes': 0, 'heads': None, 'stage': routed}
         pos = eligible.index(index)

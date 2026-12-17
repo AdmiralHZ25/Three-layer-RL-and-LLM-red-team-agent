@@ -19,13 +19,14 @@ from pathlib import Path
 from red.caldera.agent_loop import run_agentic
 from red.caldera.mcp_server import SharedMemoryHub
 from red.caldera.planner import PLAN_MAX_TOKENS, build_plan_prompt, parse_plan
+from red.caldera.stage_router import StageProgress
 
 
 def run_multi_agentic(make_client, llm, tasks, lab_hosts, base_run_dir, stop_file, max_steps,
                       max_seconds=None, max_failures=3, make_rl_chooser=None, log=print, llm_api=None,
                       tactic_assignments=None, hub=None, experience_recorders=None, curated_ids=None,
                       hexstrike=None, run_one=run_agentic, agent_privilege=None, coordinator_plan=None,
-                      coordinator_plan_facts=None):
+                      coordinator_plan_facts=None, path_stages=None):
     """Run one path-agent per task concurrently; the first to reach the objective stops the rest.
 
     tasks              : list of (objective, paw) -- one parallel path each.
@@ -36,7 +37,7 @@ def run_multi_agentic(make_client, llm, tasks, lab_hosts, base_run_dir, stop_fil
                          only sees links whose canonical ATT&CK tactic is in tactic_assignments[i]
                          (None = no filter, the path sees all tactics as before).  Use this to
                          partition the tactic space so parallel paths explore disjoint domains
-                         (Recon / Pivot / Impact) instead of duplicating work.
+                         (Recon / Advance / Impact) instead of duplicating work.
     hub                : optional SharedMemoryHub for sharing discovered facts across paths in
                          real time.  When None a new hub is created automatically.  Pass an
                          existing hub when you want to start the FastMCP HTTP server on it before
@@ -56,6 +57,10 @@ def run_multi_agentic(make_client, llm, tasks, lab_hosts, base_run_dir, stop_fil
         raise ValueError('tasks is empty')
     if tactic_assignments is not None and len(tactic_assignments) != len(tasks):
         raise ValueError('tactic_assignments must have one entry per task')
+    if path_stages is not None and len(path_stages) != len(tasks):
+        raise ValueError('path_stages must have one entry per task')
+    # One run progress for all paths: a path whose category is closed waits until the run reaches it (see agent_loop).
+    gate = StageProgress() if path_stages is not None else None
     base = Path(base_run_dir)
     base.mkdir(parents=True, exist_ok=False)
     stop_file = Path(stop_file)
@@ -91,7 +96,8 @@ def run_multi_agentic(make_client, llm, tasks, lab_hosts, base_run_dir, stop_fil
                        rl_chooser=(make_rl_chooser() if make_rl_chooser else None), log=log,
                        llm_api=llm_api, tactic_whitelist=whitelist, hub=hub, path_id=i,
                        plan=coordinator_plan, experience_recorder=recorder, curated_ids=curated_ids,
-                       hexstrike=hexstrike, agent_privilege=agent_privilege)
+                       hexstrike=hexstrike, agent_privilege=agent_privilege,
+                       path_stage=(path_stages[i] if path_stages is not None else None), stage_gate=gate)
 
     started = time.monotonic()
     summaries = [None] * len(tasks)

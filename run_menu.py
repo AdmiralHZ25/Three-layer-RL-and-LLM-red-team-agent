@@ -346,7 +346,7 @@ def _merge_into_experience_pool(new_paths, log=print):
 
 
 def _caldera_run_parallel(client, C, make_rl_chooser=None):
-    """3 parallel paths with tactic-domain partition (Recon / Pivot / Impact).
+    """3 parallel paths with tactic-domain partition (Recon / Advance / Impact).
 
     Each path gets its own Caldera agent (paw) so their operations do not conflict.
     All 3 paths share one stop_file: whichever path first reaches the objective
@@ -358,13 +358,13 @@ def _caldera_run_parallel(client, C, make_rl_chooser=None):
     from red.caldera.action_scope import FORBIDDEN_NAME_WORDS, FORBIDDEN_TACTICS
     from red.llm import make_llm, make_llm_api
 
-    mode_label = f'RL + LLM — parallel (Recon/Pivot/Impact)' if make_rl_chooser else f'LLM only — parallel (Recon/Pivot/Impact)'
+    mode_label = f'RL + LLM — parallel (Recon/Advance/Impact)' if make_rl_chooser else f'LLM only — parallel (Recon/Advance/Impact)'
     print(f'\n=== PARALLEL PATHS: 3 concurrent paths ({mode_label}) ===')
+    from red.caldera.mcp_server import TACTIC_DOMAINS
     print('Tactic domains:')
-    print('  Path 0 (Recon)  : collection, defense-evasion, execution, command-and-control, initial-access')
-    print('  Path 1 (Pivot)  : lateral-movement, persistence, execution, credential-access')
-    print('  Path 2 (Impact) : impact, privilege-escalation, credential-access, exfiltration')
-    print("  ('multiple'-tagged abilities are offered to all 3 paths; they are not tied to one domain)")
+    for i, (label, name) in enumerate((('Recon', 'recon'), ('Advance', 'advance'), ('Impact', 'impact'))):
+        print(f"  Path {i} ({label}) : {', '.join(sorted(TACTIC_DOMAINS[name]))}")
+    print("  ('multiple'-tagged abilities are offered to no path; they belong to no category)")
     print('\nSelect the Caldera agent to use for all 3 paths:')
     agent = _choose_agent(client)
     if agent is None:
@@ -387,7 +387,7 @@ def _caldera_run_parallel(client, C, make_rl_chooser=None):
     stop_file = ROOT / 'runs' / 'caldera' / 'STOP'
 
     print('\nSummary')
-    for i, (agent, domain) in enumerate(zip(agents, ('Recon', 'Pivot', 'Impact'))):
+    for i, (agent, domain) in enumerate(zip(agents, ('Recon', 'Advance', 'Impact'))):
         print(f"  path {i} ({domain:<6}) : {agent['host']}   (paw {agent['paw']})")
     print(f'  objective : {objective}')
     print(f'  mode      : {mode_label}')
@@ -491,6 +491,7 @@ def run_parallel_session(client, C, agents, objective, llm, llm_api, make_rl_cho
         max_failures=C.CALDERA_MAX_CONSECUTIVE_FAILURES,
         make_rl_chooser=make_rl_chooser,
         tactic_assignments=list(DEFAULT_ASSIGNMENTS),
+        path_stages=['recon', 'advance', 'impact'],   # path i = stage i: impact waits until advance is done
         hub=hub,
         experience_recorders=exp_recorders,
         curated_ids=_CURATED_IDS,
@@ -506,11 +507,11 @@ def run_parallel_session(client, C, agents, objective, llm, llm_api, make_rl_cho
     log(f'\nParallel run finished in {elapsed:.1f}s.')
     if winner is not None:
         w = result['summaries'][winner]
-        domain = ('Recon', 'Pivot', 'Impact')[winner]
+        domain = ('Recon', 'Advance', 'Impact')[winner]
         log(f'Winner: Path {winner} ({domain}) — evidence: {w.get("evidence")}')
     else:
         log('No path reached the objective.')
-    for i, (s, domain) in enumerate(zip(result['summaries'], ('Recon', 'Pivot', 'Impact'))):
+    for i, (s, domain) in enumerate(zip(result['summaries'], ('Recon', 'Advance', 'Impact'))):
         if s is None:
             continue
         status = 'REACHED' if s.get('objective_reached') else s.get('stop', 'unknown')
@@ -567,7 +568,7 @@ def caldera_run():
 
     print('\nPaths:')
     print('  1. Single   — one sequential path')
-    print('  3. Parallel — 3 concurrent paths: Recon / Pivot / Impact tactic domains')
+    print('  3. Parallel — 3 concurrent paths: Recon / Advance / Impact tactic domains')
     paths_input = input('Paths (Enter = 1): ').strip() or '1'
     use_parallel = paths_input == '3'
 

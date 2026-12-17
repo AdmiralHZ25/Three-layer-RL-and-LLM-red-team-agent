@@ -45,9 +45,11 @@ class SendableVerdictTests(unittest.TestCase):
         self.assertFalse(v['accepted'])
         self.assertEqual(v['reason'], 'off-scope-host')
 
-    def test_empty_target_rejected(self):
+    def test_empty_target_accepted_for_a_global_action(self):
+        # An empty host means a global action that runs on the paw (commit be1cf16). The screen and Scope.check_link
+        # must agree on this, so it is accepted here and Scope.check_link lets it through too (see tests/test_scope.py).
         v = _sendable_verdict(_Link('privilege-escalation', ''), HOSTS)
-        self.assertFalse(v['accepted'])
+        self.assertTrue(v['accepted'])
 
 
 def _vote(accepted_set):

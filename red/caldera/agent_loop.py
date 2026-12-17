@@ -31,7 +31,6 @@ An ability is never offered to the planner when:
   - once the run has seen that the Atomic Red Team module is missing, its command needs that module.
 Output text is data from the target. It is labelled as data in every prompt.
 """
-import base64
 import json
 import re
 import time
@@ -47,24 +46,22 @@ from red.caldera.planner import (BATCH_MAX, CHECK_MAX_TOKENS, CHOICE_MAX_TOKENS,
                                  notes_text, parse_batch, parse_done, parse_plan, phrases_shown, required_phrases,
                                  shortlist)
 from red.caldera.runner import _new_facts
-from red.caldera.scope import Scope, ScopeViolation
+from red.caldera.scope import Scope, ScopeViolation, plain_command, scope_problem
+from red.caldera.stage_router import StageProgress, stage_links, stage_open
 
 OK_STATUS = '0'
 
 
 def _sendable_verdict(link, own_hosts):
     """Safety/legality screen used when the RL Confidence Gate has DEFERRED (RL not confident): the LLM decides, and a
-    candidate is accepted if it will pass Scope.check_link -- its target is a lab host. The ability is already in the
-    offered allow-list (shortlist is a subset of the offered links). Mapping to a tactic is NOT required: an
-    allow-listed-but-unmapped action is allowed (so one unmapped guess no longer ends the run), while an off-scope
-    host is screened out here so it never triggers the run-killing ScopeViolation downstream. No RL majority vote --
-    requiring RL to endorse the LLM exactly where RL admitted low confidence cancelled the LLM layer."""
-    host = (getattr(link, 'target', None) or '').lower()
-    # Accept when host matches a lab host, OR when Caldera omitted the host field
-    # (empty string): the link was fetched via get_all_candidates(paw) so it
-    # belongs to our agent; Scope.check_link enforces the hard boundary below.
-    ok = not host or host in {h.lower() for h in own_hosts}
-    return {'accepted': ok, 'reason': 'sendable' if ok else 'off-scope-host',
+    candidate is accepted only if scope_problem() finds nothing wrong with it. That is the same check Scope.check_link
+    runs before sending, so a candidate accepted here is never refused later. The ability is already in the offered
+    allow-list (shortlist is a subset of the offered links). Mapping to a tactic is NOT required: an allow-listed-but-
+    unmapped action is allowed (so one unmapped guess no longer ends the run). No RL majority vote -- requiring RL to
+    endorse the LLM exactly where RL admitted low confidence cancelled the LLM layer."""
+    problem = scope_problem(link, own_hosts)
+    ok = problem is None
+    return {'accepted': ok, 'reason': 'sendable' if ok else f'off-scope-{problem[0]}',
             'mapped': bool(tactic_class(getattr(link, 'tactic', None))), 'votes': None, 'heads': None, 'stage': None}
 
 
@@ -89,19 +86,6 @@ ATOMIC_MISSING = 'PathToAtomicsFolder'   # the text that marks a command which n
 PLACEHOLDER = '#{'                        # a Caldera fact variable that is not filled in: the ability cannot run as it is
 CONTROL_NAMES = ('restart system', 'logoff system', 'shutdown system', 'disrupt wifi')   # would cut the agent's control
 CONTROL_COMMAND = re.compile(r'\bshutdown\b|\bRestart-Computer\b|\bStop-Computer\b|\blogoff\b', re.I)
-_BASE64 = re.compile(r'^[A-Za-z0-9+/=]+$')
-
-
-def _plain(text):
-    """The command as plain text. Caldera may keep a command as base64; then it is decoded for the check. Other text is
-    returned unchanged. The command that is sent to Caldera is never changed by this."""
-    value = (text or '').strip()
-    if len(value) >= 8 and len(value) % 4 == 0 and _BASE64.match(value):
-        try:
-            return base64.b64decode(value, validate=True).decode('utf-8')
-        except (ValueError, UnicodeDecodeError):
-            return text or ''
-    return text or ''
 
 
 def _is_control(link, command):
@@ -140,7 +124,7 @@ def offered_links(links, blocked=frozenset(), tactic_whitelist=None, curated_ids
                 continue
         if agent_privilege is not None and agent_privilege != 'Elevated' and link.privilege == 'Elevated':
             continue
-        command = _plain(link.command)
+        command = plain_command(link.command)
         if PLACEHOLDER in command or _is_control(link, command):
             continue
         if 'atomic' in blocked and ATOMIC_MISSING in command:
@@ -208,10 +192,53 @@ def _finish(run_dir, summary):
     (run_dir / 'summary.json').write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding='utf-8')
 
 
-def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_steps, max_seconds=None,
+def _hold_until_open(progress, path_stage, elevated, stop_file, max_wait_s, poll_s, log):
+    """None when this path may act now. Otherwise the reason to stop. A path whose category is closed waits here until
+    the run reaches that category. It stops early when no running path is left that could open the category."""
+    if path_stage is None or stage_open(path_stage, progress.stage(elevated)):
+        return None
+    progress.set_waiting(True)
+    waited = 0.0
+    try:
+        log(f'[{path_stage}] waiting: the run is in {progress.stage(elevated)}; this path waits for its stage')
+        while True:
+            if stop_file.exists():
+                return 'stop_file'
+            if progress.stalled():
+                return f'stage_closed: {path_stage} never opened (no running path can open it)'
+            if waited >= max_wait_s:
+                return f'stage_closed: {path_stage} not open after {max_wait_s:.0f}s'
+            time.sleep(poll_s)
+            waited += poll_s
+            if stage_open(path_stage, progress.stage(elevated)):
+                log(f'[{path_stage}] open now')
+                return None
+    finally:
+        progress.set_waiting(False)
+
+
+def run_agentic(*args, stage_gate=None, path_stage=None, stage_wait_s=600.0, stage_poll_s=2.0, **kwargs):
+    """The agent loop for one path. The arguments are those of _run_agentic, which does the work.
+
+    stage_gate  : StageProgress shared by the paths of one run. None gives this path a private one (single path).
+    path_stage  : the category this path owns (recon, advance or impact). The path acts only while the run has reached
+                  that category; until then it waits. None = no lock, the router's stage is used.
+    stage_wait_s, stage_poll_s : the longest wait for a closed category, and how often it is checked, in seconds.
+    """
+    gate = stage_gate if stage_gate is not None else StageProgress()
+    gate.start()
+    try:
+        return _run_agentic(*args, stage_gate=gate, path_stage=path_stage, stage_wait_s=stage_wait_s,
+                            stage_poll_s=stage_poll_s, **kwargs)
+    finally:
+        gate.finish()
+
+
+def _run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_steps, max_seconds=None,
                 max_failures=3, rl_chooser=None, experience_recorder=None, log=print, llm_api=None,
                 tactic_whitelist=None, hub=None, path_id=0, plan=None, curated_ids=None,
-                hexstrike=None, agent_privilege=None, seed_facts=None, fact_threshold=None):
+                hexstrike=None, agent_privilege=None, seed_facts=None, fact_threshold=None,
+                stage_gate=None, path_stage=None, stage_wait_s=600.0, stage_poll_s=2.0):
     objective = (objective or '').strip()
     if not objective:
         raise ValueError('the objective is empty')
@@ -271,6 +298,11 @@ def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_
             if client.is_done(op_id):
                 summary['stop'] = 'operation_finished'
                 break
+            held = _hold_until_open(stage_gate, path_stage, agent_privilege == 'Elevated', stop_file,
+                                    stage_wait_s, stage_poll_s, log)
+            if held is not None:
+                summary['stop'] = held
+                break
             links = memory.mask(offered_links(client.get_all_candidates(op_id, paw), frozenset(blocked),
                                               tactic_whitelist=tactic_whitelist, curated_ids=curated_ids,
                                               agent_privilege=agent_privilege))
@@ -285,6 +317,20 @@ def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_
             if not links:
                 summary['stop'] = 'objective_unverified' if verifying else 'no_allowed_candidate'
                 break
+            # Stage router (red/caldera/stage_router.py): the run's category now (recon, advance or impact). Only that
+            # category's tactics go to the specialist and to the LLM, so the choice is not noisy. An empty category
+            # falls back to all links for this step, and the log says so.
+            elevated = agent_privilege == 'Elevated'
+            stage_gate.note_learned(bool(memory.facts))
+            router_stage = stage_gate.stage(elevated)
+            active = path_stage or router_stage
+            stage_why = f'router {router_stage}' + (f', path {path_stage}' if path_stage else '')
+            in_stage = stage_links(links, active)
+            stage_used = active if in_stage else f'{active} (empty, all links)'
+            if in_stage:
+                links = in_stage
+            summary.setdefault('stage_steps', {})
+            summary['stage_steps'][stage_used] = summary['stage_steps'].get(stage_used, 0) + 1
             history = memory.history_text()
             short = shortlist(links, objective, plan, SHORTLIST_SIZE, history_text=history)
             notes = notes_text(memory.facts)
@@ -294,7 +340,7 @@ def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_
             rl_pick = None
             rl_step_info = None
             if rl_chooser is not None:
-                _rl_idx, rl_step_info = rl_chooser.choose(short, tick=step, horizon=max_steps)
+                _rl_idx, rl_step_info = rl_chooser.choose(short, stage=active, tick=step, horizon=max_steps)
                 if _rl_idx is not None and rl_step_info.get('gate_passed'):
                     rl_pick = short[_rl_idx]
 
@@ -323,7 +369,12 @@ def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_
             elif kind != 'indices':
                 batch, source = [], 'LLM'
             elif rl_chooser is None:
-                batch, source = [short[i] for i in value[:llm_budget]], 'LLM'   # LLM-only: run the batch together
+                # LLM-only: the same screen as the RL path, so an off-scope pick is dropped here instead of ending the
+                # whole run in Scope.check_link. The accepted picks still run together on the beacon.
+                accepted_idx, tried = select_accepted_batch(
+                    value[:llm_budget], lambda c: _sendable_verdict(short[c], own_hosts), llm_budget)
+                batch, source = [short[i] for i in accepted_idx], 'LLM'
+                verdict = {'accepted': bool(batch), 'batch_accepted': len(batch), 'mode': 'llm_only', 'tried': tried}
             else:
                 # RL Confidence Gate DEFERRED (RL not confident) -> the LLM decides this step. Acceptance is a
                 # safety/legality screen only (_mapped_verdict; Scope.check_link enforces allow-list/host/controls
@@ -383,12 +434,16 @@ def run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max_
                     _log(steps, step, link, {'batch_size': len(batch), 'reply': reply[:300]}, 'not sent')
                 break
             choice_base = {'batch_size': len(batch), 'reply': reply[:300], 'rl_info': rl_step_info,
-                           'source': source, 'acceptance': verdict, 'api_acceptance': api_verdict}
+                           'source': source, 'acceptance': verdict, 'api_acceptance': api_verdict,
+                           'stage': stage_used, 'stage_why': stage_why}
             # One open experience record per link, closed below once its outcome is known.
             if experience_recorder is not None:
                 experience_recorder.record_batch(batch, tick=step)
             link_ids = [client.submit(op_id, link, allowed=set(ids)) for link in batch]
             statuses = [client.wait(op_id, link_id) for link_id in link_ids]
+            for sent_link, sent_status in zip(batch, statuses):
+                if sent_status == OK_STATUS:
+                    stage_gate.note_success(sent_link.tactic)
             summary['steps_sent'] += len(batch)
             summary['batches'] += 1
             if source == 'RL':

@@ -30,6 +30,8 @@ Usage — MCP HTTP server (requires fastmcp):
 """
 import threading
 
+from red.caldera.stage_router import CATEGORY_TACTICS
+
 try:
     from fastmcp import FastMCP as _FastMCP
     _HAS_FASTMCP = True
@@ -38,18 +40,14 @@ except ImportError:
 
 
 # ── Tactic-domain partition for 3-path parallel runs ────────────────────────
-# Match the _STAGE_TACTICS in red/agents/stage_router.py so path domains line up
-# with the RL specialists that are trained on the same stage.
-TACTIC_DOMAINS: dict[str, frozenset[str]] = {
-    'recon':  frozenset({'collection', 'defense-evasion', 'execution', 'command-and-control', 'initial-access'}),
-    'pivot':  frozenset({'lateral-movement', 'persistence', 'execution', 'credential-access'}),
-    'impact': frozenset({'impact', 'privilege-escalation', 'credential-access', 'exfiltration'}),
-}
+# The same three disjoint categories as the stage router (red/caldera/stage_router.py), so each parallel path is
+# one category with its own specialist. Disjoint means no two paths offer the same tactic (no duplicated dumps).
+TACTIC_DOMAINS: dict[str, frozenset[str]] = {name: frozenset(tactics) for name, tactics in CATEGORY_TACTICS.items()}
 
-# Default 3-path assignment (Recon / Pivot / Impact):
+# Default 3-path assignment (Recon / Advance / Impact):
 DEFAULT_ASSIGNMENTS: list[frozenset[str]] = [
     TACTIC_DOMAINS['recon'],
-    TACTIC_DOMAINS['pivot'],
+    TACTIC_DOMAINS['advance'],
     TACTIC_DOMAINS['impact'],
 ]
 
@@ -145,7 +143,7 @@ def _build_mcp_server(hub: SharedMemoryHub):
     @mcp.tool()
     def list_tactic_domains() -> dict:
         """Return the tactic-domain partition used by the 3-path parallel mode.
-        Path 0 = Recon, Path 1 = Pivot, Path 2 = Impact."""
+        Path 0 = Recon, Path 1 = Advance, Path 2 = Impact."""
         return {name: sorted(tactics) for name, tactics in TACTIC_DOMAINS.items()}
 
     return mcp
