@@ -47,7 +47,8 @@ from red.caldera.planner import (BATCH_MAX, CHECK_MAX_TOKENS, CHOICE_MAX_TOKENS,
                                  shortlist)
 from red.caldera.runner import _new_facts
 from red.caldera.scope import Scope, ScopeViolation, plain_command, scope_problem
-from red.caldera.stage_router import StageProgress, stage_links, stage_open
+from red.caldera.ability_memory import AbilityMemory, family_key, outcome_ok
+from red.caldera.stage_router import StageProgress, stage_candidates, stage_links, stage_open
 
 OK_STATUS = '0'
 
@@ -238,7 +239,7 @@ def _run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max
                 max_failures=3, rl_chooser=None, experience_recorder=None, log=print, llm_api=None,
                 tactic_whitelist=None, hub=None, path_id=0, plan=None, curated_ids=None,
                 hexstrike=None, agent_privilege=None, seed_facts=None, fact_threshold=None,
-                stage_gate=None, path_stage=None, stage_wait_s=600.0, stage_poll_s=2.0):
+                stage_gate=None, path_stage=None, stage_wait_s=600.0, stage_poll_s=2.0, ability_memory=None):
     objective = (objective or '').strip()
     if not objective:
         raise ValueError('the objective is empty')
@@ -271,13 +272,15 @@ def _run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max
     started = time.monotonic()
     consecutive = 0
     blocked = set()   # families of abilities that this run has learned not to offer (see ATOMIC_MISSING)
+    run_families = set()   # ability families that timed out or are missing in this run (see ability_memory)
+    ability_memory = ability_memory or AbilityMemory()   # outcomes; kept across runs only when a path is given
     pending_check = False   # the planner claimed the objective but the output did not show it
     # Plan: use a pre-computed shared plan (parallel mode) or generate one now (single-path mode), grounded in
     # any facts already known (seed_facts, e.g. from a probe pass) instead of written blind from the objective.
     if plan is None:
-        kind, plan, plan_reply, plan_err = _ask_plan(llm, build_plan_prompt(objective, facts=memory.facts))
+        kind, plan, plan_reply, plan_err = _ask_plan(llm, build_plan_prompt(objective, facts=memory.facts, lab_hosts=lab_hosts))
         if kind == 'plan' and len(plan) < 2:
-            kind, plan, plan_reply, plan_err = _ask_plan(llm, build_plan_prompt(objective, facts=memory.facts))
+            kind, plan, plan_reply, plan_err = _ask_plan(llm, build_plan_prompt(objective, facts=memory.facts, lab_hosts=lab_hosts))
         if kind != 'plan':
             summary['stop'] = _refusal('plan', plan_err, plan_reply)
             summary['facts'] = sorted(memory.facts)
@@ -306,6 +309,7 @@ def _run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max
             links = memory.mask(offered_links(client.get_all_candidates(op_id, paw), frozenset(blocked),
                                               tactic_whitelist=tactic_whitelist, curated_ids=curated_ids,
                                               agent_privilege=agent_privilege))
+            links = [link for link in links if ability_memory.blocked_reason(link, run_families) is None]
             # Pull facts discovered by other parallel paths into local memory so the LLM
             # prompt (notes_text) and facts counters reflect the full shared picture.
             if hub is not None:
@@ -323,12 +327,19 @@ def _run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max
             elevated = agent_privilege == 'Elevated'
             stage_gate.note_learned(bool(memory.facts))
             router_stage = stage_gate.stage(elevated)
-            active = path_stage or router_stage
             stage_why = f'router {router_stage}' + (f', path {path_stage}' if path_stage else '')
-            in_stage = stage_links(links, active)
-            stage_used = active if in_stage else f'{active} (empty, all links)'
-            if in_stage:
-                links = in_stage
+            if path_stage is not None:
+                # A path only ever uses its own category. No fallback: an empty category ends this path.
+                active, in_stage = path_stage, stage_links(links, path_stage)
+                stage_used = path_stage
+            else:
+                # The router's stage. An empty stage falls back to the nearest earlier category, never to every link.
+                active, in_stage = stage_candidates(links, router_stage)
+                stage_used = active if active == router_stage else f'{active} (fallback from {router_stage})'
+            if not in_stage:
+                summary['stop'] = f'stage_no_candidate: {path_stage or router_stage}'
+                break
+            links = in_stage
             summary.setdefault('stage_steps', {})
             summary['stage_steps'][stage_used] = summary['stage_steps'].get(stage_used, 0) + 1
             history = memory.history_text()
@@ -374,6 +385,8 @@ def _run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max
                 accepted_idx, tried = select_accepted_batch(
                     value[:llm_budget], lambda c: _sendable_verdict(short[c], own_hosts), llm_budget)
                 batch, source = [short[i] for i in accepted_idx], 'LLM'
+                if value and not accepted_idx:
+                    err = 'every pick was refused by the scope screen'   # not a format problem
                 verdict = {'accepted': bool(batch), 'batch_accepted': len(batch), 'mode': 'llm_only', 'tried': tried}
             else:
                 # RL Confidence Gate DEFERRED (RL not confident) -> the LLM decides this step. Acceptance is a
@@ -441,9 +454,6 @@ def _run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max
                 experience_recorder.record_batch(batch, tick=step)
             link_ids = [client.submit(op_id, link, allowed=set(ids)) for link in batch]
             statuses = [client.wait(op_id, link_id) for link_id in link_ids]
-            for sent_link, sent_status in zip(batch, statuses):
-                if sent_status == OK_STATUS:
-                    stage_gate.note_success(sent_link.tactic)
             summary['steps_sent'] += len(batch)
             summary['batches'] += 1
             if source == 'RL':
@@ -458,6 +468,11 @@ def _run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max
             for link, link_id, status in zip(batch, link_ids, statuses):
                 raw = client.get_link_result(op_id, link_id)
                 raws.append(raw or '')
+                ok_link = ability_memory.record(link.ability_id, link.name, status, raw or '')
+                stage_gate.note_success(link.tactic, ok=ok_link)
+                if str(status) == '124' or 'is not recognized' in (raw or ''):
+                    # Timed out, or the command does not exist here: no sibling of this ability is tried again in this run.
+                    run_families.add(family_key(link.name, fallback=link.ability_id))
                 outputs.append(memory.record(step, link, status, raw))
                 facts_before = len(memory.facts)
                 memory.add_facts(_new_facts(extract_facts(raw), own_hosts))
@@ -472,7 +487,7 @@ def _run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max
                     # ability that needs it is offered again in this run.
                     blocked.add('atomic')
                     summary['blocked'] = sorted(blocked)
-            succeeded = [raw for raw, status in zip(raws, statuses) if status == OK_STATUS]
+            succeeded = [raw for raw, status in zip(raws, statuses) if outcome_ok(status, raw)]
             check = _objective_check(llm, objective, '\n'.join(succeeded)) if succeeded else None
             if check is not None:
                 # The objective may name the words the output must show (memuat "..."). The quote of the planner alone

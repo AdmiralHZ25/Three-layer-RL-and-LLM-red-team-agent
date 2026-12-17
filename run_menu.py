@@ -410,6 +410,13 @@ def _caldera_run_parallel(client, C, make_rl_chooser=None):
                          use_mcp_server=use_mcp_server)
 
 
+def _ability_memory(C):
+    """The outcome memory shared by every run of this menu session: timeouts and empty outputs are kept in
+    runs/caldera/ability_outcomes.json across runs (see red/caldera/ability_memory.py)."""
+    from red.caldera.ability_memory import AbilityMemory
+    return AbilityMemory(path=ROOT / 'runs' / 'caldera' / 'ability_outcomes.json', allow_domain=C.CALDERA_LAB_IS_DOMAIN)
+
+
 def run_parallel_session(client, C, agents, objective, llm, llm_api, make_rl_chooser=None,
                          use_mcp_server=False, run_label='parallel', log=print):
     """The non-interactive core of a 3-path parallel run: probe, coordinator plan (grounded in the
@@ -497,6 +504,7 @@ def run_parallel_session(client, C, agents, objective, llm, llm_api, make_rl_cho
         make_rl_chooser=make_rl_chooser,
         tactic_assignments=list(DEFAULT_ASSIGNMENTS),
         path_stages=['recon', 'advance', 'impact'],   # path i = stage i: impact waits until advance is done
+        ability_memory=_ability_memory(C),
         hub=hub,
         experience_recorders=exp_recorders,
         curated_ids=_CURATED_IDS,
@@ -682,6 +690,7 @@ def run_single_session(client, C, agent, objective, use_rl=False, rl_chooser=Non
     log('\nStarting. Each step is printed below.')
     summary = run_agentic(client, llm, objective, C.CALDERA_PAW, C.CALDERA_LAB_HOSTS, run_dir,
                           stop_file=run_root / 'STOP', max_steps=C.CALDERA_RUN_MAX_STEPS,
+                          ability_memory=_ability_memory(C),
                           max_seconds=C.CALDERA_RUN_MAX_SECONDS,
                           max_failures=C.CALDERA_MAX_CONSECUTIVE_FAILURES,
                           rl_chooser=rl_chooser,

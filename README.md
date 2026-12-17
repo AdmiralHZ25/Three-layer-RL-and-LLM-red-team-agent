@@ -57,6 +57,7 @@ Settings come only from environment variables. The API key is never written to a
 |---|---|---|
 | `CALDERA_URL` | Caldera server address, for example `http://192.168.56.20:8888` | the host-only address of the Caldera server |
 | `CALDERA_API_KEY` | Caldera API key (the `red` key) | `api_key_red` in Caldera's `conf/local.yml`. Do not paste it into files or commits |
+| `CALDERA_LAB_IS_DOMAIN` | Set to `1` only when the lab is an Active Directory domain. Otherwise AD and PowerView abilities are not offered | unset (standalone lab) |
 | `CALDERA_PAW` | Agent id (paw) of the lab VM | GET `/api/v2/agents`, or option `k` |
 | `CALDERA_LAB_HOSTS` | Comma-separated lab host names allowed for the paw | your lab VM names |
 | `CALDERA_ALLOWED_ABILITY_IDS` | Comma-separated ability ids allowed | the abilities you choose in Caldera. Empty = nothing may run |

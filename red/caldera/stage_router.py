@@ -31,21 +31,35 @@ def category_of(tactic):
     return _TACTIC_CATEGORY.get((tactic or '').strip().lower())
 
 
-def route_stage(foothold, learned, elevated):
-    """(stage, reason). Recon until the agent has a foothold and has learned something; advance until it is elevated;
-    impact once it is elevated. Pure function of its three inputs, so the same state always gives the same stage."""
+def route_stage(foothold, learned, elevated, advance_done=False):
+    """(stage, reason). Recon until the agent has a foothold and has learned something. Advance until a successful
+    advance step has run. Impact only when advance is done AND the agent is elevated. Pure function of its inputs."""
     if not foothold:
         return 'recon', 'no foothold yet'
     if not learned:
         return 'recon', 'nothing learned yet'
+    if not advance_done:
+        return 'advance', 'advance step not done yet'
     if not elevated:
-        return 'advance', 'foothold, agent not elevated'
-    return 'impact', 'foothold and elevated'
+        return 'advance', 'advance done, agent not elevated'
+    return 'impact', 'advance done and elevated'
 
 
 def stage_links(links, stage):
     """The links whose tactic belongs to ``stage``. Order is kept."""
     return [link for link in links if category_of(link.tactic) == stage]
+
+
+def stage_candidates(links, stage):
+    """(category used, links) for a run that is in ``stage``. When that category has no link now, the nearest earlier
+    category that has one is used (impact, then advance, then recon). It never falls back to every link.
+    Returns (None, []) when no category up to ``stage`` has a link."""
+    order = list(STAGES)
+    for name in reversed(order[:order.index(stage) + 1]):
+        got = stage_links(links, name)
+        if got:
+            return name, got
+    return None, []
 
 
 # Order of the categories. A category is open when the run has reached it: recon is always open, advance opens once the
@@ -72,6 +86,7 @@ class StageProgress:
         self.foothold = False
         self.learned = False
         self.priv_gained = False
+        self.advance_done = False
         self.running = 0
         self.waiting = 0
 
@@ -92,9 +107,15 @@ class StageProgress:
         with self._lock:
             return self.running > 0 and self.waiting >= self.running
 
-    def note_success(self, tactic):
+    def note_success(self, tactic, ok=True):
+        """Record a finished link. Only a link whose output counts as a success (ability_memory.outcome_ok) moves the run:
+        it gives a foothold, and an advance link finishes advance. A privilege-escalation link gives elevation."""
+        if not ok:
+            return
         with self._lock:
             self.foothold = True
+            if category_of(tactic) == 'advance':
+                self.advance_done = True
             if (tactic or '').strip().lower() == 'privilege-escalation':
                 self.priv_gained = True
 
@@ -105,4 +126,5 @@ class StageProgress:
     def stage(self, agent_elevated=False):
         """The run's stage now: route_stage over the shared progress."""
         with self._lock:
-            return route_stage(self.foothold, self.learned, elevated=agent_elevated or self.priv_gained)[0]
+            return route_stage(self.foothold, self.learned, agent_elevated or self.priv_gained,
+                               self.advance_done)[0]

@@ -11,7 +11,8 @@ from pathlib import Path
 
 from red.caldera.agent_loop import run_agentic
 from red.caldera.choosers import MultiRlChooser
-from red.caldera.stage_router import CATEGORY_TACTICS, StageProgress, category_of, route_stage, stage_links, stage_open
+from red.caldera.stage_router import (CATEGORY_TACTICS, StageProgress, category_of, route_stage, stage_candidates,
+                                     stage_links, stage_open)
 from red.llm import FakeLLM
 from tests.test_agentic_planner import FakeClient, _link
 from tests.test_multi_rl_chooser import _FakeAgent, _Link
@@ -29,8 +30,12 @@ class RouteStageTests(unittest.TestCase):
     def test_foothold_and_learned_but_not_elevated_is_advance(self):
         self.assertEqual(route_stage(True, True, False)[0], 'advance')
 
-    def test_elevated_is_impact(self):
-        self.assertEqual(route_stage(True, True, True)[0], 'impact')
+    def test_elevated_before_advance_is_still_advance(self):
+        self.assertEqual(route_stage(True, True, True, advance_done=False)[0], 'advance')
+
+    def test_impact_needs_advance_done_and_elevated(self):
+        self.assertEqual(route_stage(True, True, True, advance_done=True)[0], 'impact')
+        self.assertEqual(route_stage(True, True, False, advance_done=True)[0], 'advance')
 
     def test_every_stage_has_a_reason(self):
         for args in [(False, False, False), (True, False, False), (True, True, False), (True, True, True)]:
@@ -105,11 +110,12 @@ class StageLoopTests(unittest.TestCase):
         self.assertEqual(client.submitted, ['A', 'B'])
         self.assertEqual(summary['stage_steps'], {'recon': 1, 'advance': 1})
 
-    def test_empty_category_falls_back_to_all_links_and_says_so(self):
+    def test_empty_stage_never_falls_back_to_every_link(self):
+        # No foothold yet, so the run is in recon, and there is no recon link. Advance links must not be sent.
         links = [_link('B', tactic='lateral-movement', command='whoami')]
         client, summary = self._run(links, {}, max_steps=1)
-        self.assertEqual(client.submitted, ['B'])
-        self.assertEqual(summary['stage_steps'], {'recon (empty, all links)': 1})
+        self.assertEqual(client.submitted, [])
+        self.assertEqual(summary['stop'], 'stage_no_candidate: recon')
 
 
 class ParallelGateTests(unittest.TestCase):
@@ -179,6 +185,38 @@ class ParallelGateTests(unittest.TestCase):
         progress.finish()
         self.assertEqual(client.submitted, [])
         self.assertIn('not open after', summary['stop'])
+
+
+
+class StageCandidatesTests(unittest.TestCase):
+    def test_uses_the_stage_when_it_has_links(self):
+        links = [_Link('discovery'), _Link('impact')]
+        self.assertEqual(stage_candidates(links, 'impact')[0], 'impact')
+
+    def test_falls_back_to_the_nearest_earlier_category(self):
+        links = [_Link('discovery')]
+        self.assertEqual(stage_candidates(links, 'impact')[0], 'recon')
+
+    def test_no_fallback_to_later_or_unknown_links(self):
+        links = [_Link('impact'), _Link('multiple')]
+        self.assertEqual(stage_candidates(links, 'recon'), (None, []))
+
+
+class SuccessCountsTests(unittest.TestCase):
+    def test_an_empty_output_does_not_give_a_foothold(self):
+        p = StageProgress()
+        p.note_learned(True)
+        p.note_success('discovery', ok=False)
+        self.assertEqual(p.stage(True), 'recon')
+
+    def test_an_advance_success_is_needed_before_impact(self):
+        p = StageProgress()
+        p.note_learned(True)
+        p.note_success('discovery', ok=True)
+        p.note_success('privilege-escalation', ok=False)
+        self.assertEqual(p.stage(True), 'advance')
+        p.note_success('execution', ok=True)
+        self.assertEqual(p.stage(True), 'impact')
 
 
 if __name__ == '__main__':

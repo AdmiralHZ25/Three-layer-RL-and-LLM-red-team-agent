@@ -26,7 +26,7 @@ def run_multi_agentic(make_client, llm, tasks, lab_hosts, base_run_dir, stop_fil
                       max_seconds=None, max_failures=3, make_rl_chooser=None, log=print, llm_api=None,
                       tactic_assignments=None, hub=None, experience_recorders=None, curated_ids=None,
                       hexstrike=None, run_one=run_agentic, agent_privilege=None, coordinator_plan=None,
-                      coordinator_plan_facts=None, path_stages=None):
+                      coordinator_plan_facts=None, path_stages=None, ability_memory=None):
     """Run one path-agent per task concurrently; the first to reach the objective stops the rest.
 
     tasks              : list of (objective, paw) -- one parallel path each.
@@ -77,7 +77,8 @@ def run_multi_agentic(make_client, llm, tasks, lab_hosts, base_run_dir, stop_fil
         objective = tasks[0][0]
         log('[coordinator] generating shared plan'
             + (', grounded in probe facts' if coordinator_plan_facts else '') + ' …')
-        res = llm.complete(build_plan_prompt(objective, facts=coordinator_plan_facts), num_predict=PLAN_MAX_TOKENS)
+        res = llm.complete(build_plan_prompt(objective, facts=coordinator_plan_facts, lab_hosts=lab_hosts),
+                           num_predict=PLAN_MAX_TOKENS)
         if res.ok:
             steps = parse_plan(res.text)
             if steps and len(steps) >= 2:
@@ -97,7 +98,8 @@ def run_multi_agentic(make_client, llm, tasks, lab_hosts, base_run_dir, stop_fil
                        llm_api=llm_api, tactic_whitelist=whitelist, hub=hub, path_id=i,
                        plan=coordinator_plan, experience_recorder=recorder, curated_ids=curated_ids,
                        hexstrike=hexstrike, agent_privilege=agent_privilege,
-                       path_stage=(path_stages[i] if path_stages is not None else None), stage_gate=gate)
+                       path_stage=(path_stages[i] if path_stages is not None else None), stage_gate=gate,
+                       ability_memory=ability_memory)
 
     started = time.monotonic()
     summaries = [None] * len(tasks)

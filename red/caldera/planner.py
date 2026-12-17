@@ -97,7 +97,7 @@ def plan_text(plan):
     return 'Plan (made at the start):\n' + '\n'.join(f'{i}. {step}' for i, step in enumerate(plan, 1))
 
 
-def build_plan_prompt(objective, facts=None):
+def build_plan_prompt(objective, facts=None, lab_hosts=None):
     """facts: recon facts already found (e.g. from a probe pass before this plan is written), same shape as
     notes_text() takes. When given, the plan is grounded in what is actually on the target instead of written
     blind from the objective text alone."""
@@ -105,6 +105,9 @@ def build_plan_prompt(objective, facts=None):
         ROLE,
         f'Mission objective (set by the operator): {objective}',
     ]
+    if lab_hosts:
+        lines.append('The only host in scope is: ' + ', '.join(lab_hosts) + '. Do not name any other host, IP address, '
+                     'or folder as a target. A path such as SYSTEM32 or WINDOWS is a folder, not a host.')
     notes = notes_text(facts) if facts else ''
     if notes:
         lines.append(notes)

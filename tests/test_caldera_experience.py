@@ -1,6 +1,6 @@
 """Offline tests for step 9 (experience recording) and step 10 (retrain) of the Caldera loop.
 
-No network and no Caldera: links are plain objects with a technique_id, the agent is a fake.
+No network and no Caldera: links are plain objects with a tactic, the agent is a fake.
 Run from the RED_AGENT folder:  python -B -m unittest tests.test_caldera_experience -v
 """
 import tempfile
@@ -14,20 +14,21 @@ import numpy as np
 from red.caldera import retrain as retrain_mod
 from red.caldera.experience import (FACT_BONUS, FAIL_PENALTY, OBJECTIVE_BONUS, STEP_COST, SUCCESS_BONUS,
                                     CalderaExperienceRecorder)
-from red.caldera.features import caldera_features
+from red.caldera.features import CALDERA_FEATURE_DIM, caldera_features
 from red.caldera.agent_loop import run_agentic
-from red.caldera.mapping import cage_class
+from red.caldera.mapping import tactic_class
 from red.llm import FakeLLM
-from tests.test_agentic_planner import NEUTRAL_PLAN, FakeClient, responder
+from tests.test_agentic_planner import FakeClient
 from tests.test_agentic_planner import _link as plan_link
+from tests.test_probe import responder
 
 MAX_STEPS = 10
-MAPPED = 'T1047'      # ExploitRemoteService
-UNMAPPED = 'T9999'
+MAPPED = 'discovery'          # a recon tactic; the recorder maps it to an RL class (collection)
+UNMAPPED = 'not-a-real-tactic'
 
 
-def _link(technique_id):
-    return SimpleNamespace(technique_id=technique_id)
+def _link(tactic):
+    return SimpleNamespace(tactic=tactic)
 
 
 def _quiet(*_args):
@@ -45,6 +46,7 @@ class FakeAgent:
     def __init__(self, batch_size=32, warmup=64):
         self.replay = FakeReplay()
         self.cfg = SimpleNamespace(batch_size=batch_size, warmup=warmup)
+        self.feature_dim = CALDERA_FEATURE_DIM   # the retrain step skips files whose dimension differs
         self.online = mock.Mock()
         self.train_calls = 0
         self.saved = []
@@ -69,7 +71,7 @@ class RecorderTests(unittest.TestCase):
         self.assertAlmostEqual(rewards[0], STEP_COST + SUCCESS_BONUS + FACT_BONUS)
         self.assertAlmostEqual(rewards[1], STEP_COST + FAIL_PENALTY)
         self.assertAlmostEqual(rewards[2], STEP_COST + SUCCESS_BONUS)
-        expected = caldera_features(cage_class(MAPPED), 2, MAX_STEPS)
+        expected = caldera_features(tactic_class(MAPPED), 2, MAX_STEPS)
         for t in self.rec.transitions:
             np.testing.assert_allclose(t.feature, expected)
             self.assertFalse(t.done)
@@ -191,12 +193,12 @@ class AgentLoopRecordingTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def _run_batch(self, statuses):
-        links = [plan_link('A', 'List users', technique=MAPPED), plan_link('B', 'Query B', technique=MAPPED)]
+        links = [plan_link('A', 'List users', tactic=MAPPED), plan_link('B', 'Query B', tactic=MAPPED)]
         client = FakeClient(links, statuses=statuses)
         rec = CalderaExperienceRecorder(MAX_STEPS)
-        run_agentic(client, FakeLLM(responder(choice='ACTION: 0, 1', plan=NEUTRAL_PLAN)), 'Lakukan langkah uji',
+        run_agentic(client, FakeLLM(responder=responder(choice='ACTION: 0, 1')), 'find things',
                     'p1', ('lab-vm-1',), self.tmp / 'run', stop_file=self.tmp / 'STOP', max_steps=1,
-                    max_failures=3, experience_recorder=rec, log=_quiet)
+                    max_failures=3, plan=['Explore', 'Act'], experience_recorder=rec, log=_quiet)
         return client, rec
 
     def test_each_link_of_a_batch_gets_its_own_transition(self):

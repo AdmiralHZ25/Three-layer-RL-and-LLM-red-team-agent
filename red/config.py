@@ -30,6 +30,8 @@ LLM_API_TIMEOUT = float(os.environ.get('RED_LLM_API_TIMEOUT', '30'))
 CALDERA_URL = os.environ.get('CALDERA_URL', '').rstrip('/')
 CALDERA_API_KEY = os.environ.get('CALDERA_API_KEY', '')
 CALDERA_PAW = os.environ.get('CALDERA_PAW', '').strip()
+# Set to 1 only when the lab is an Active Directory domain. Otherwise AD and PowerView abilities are not offered.
+CALDERA_LAB_IS_DOMAIN = os.environ.get('CALDERA_LAB_IS_DOMAIN', '').strip().lower() not in ('', '0', 'false', 'no')
 CALDERA_LAB_HOSTS = _csv('CALDERA_LAB_HOSTS')
 CALDERA_ALLOWED_ABILITY_IDS = _csv('CALDERA_ALLOWED_ABILITY_IDS')
 CALDERA_ADVERSARY_ID = os.environ.get('CALDERA_ADVERSARY_ID', '')   # empty = ad-hoc, the planner adds no actions
