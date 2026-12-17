@@ -99,7 +99,8 @@ def _is_control(link, command):
     return any(word in name for word in CONTROL_NAMES) or bool(CONTROL_COMMAND.search(command))
 
 
-def offered_links(links, blocked=frozenset(), tactic_whitelist=None, curated_ids=None, agent_privilege=None):
+def offered_links(links, blocked=frozenset(), tactic_whitelist=None, curated_ids=None, agent_privilege=None,
+                  blocked_executors=()):
     """The links the planner may see. See the list at the top of this module for what is left out.
 
     tactic_whitelist: when given, only links whose tactic is in the set are offered. The tactic is
@@ -116,6 +117,8 @@ def offered_links(links, blocked=frozenset(), tactic_whitelist=None, curated_ids
     agent, wasting a step and a batch slot. Checked once per run, not re-checked mid-run: if a
     privilege-escalation ability succeeds, this list only reflects the agent's privilege at the
     start of the run.
+    blocked_executors: executor names (e.g. ('cmd',)) to skip whenever other executors (e.g. 'psh')
+    are available in the filtered pool.
     """
     out = []
     for link in links:
@@ -136,6 +139,11 @@ def offered_links(links, blocked=frozenset(), tactic_whitelist=None, curated_ids
         if 'atomic' in blocked and ATOMIC_MISSING in command:
             continue
         out.append(link)
+    if blocked_executors and out:
+        skip = {str(e).strip().lower() for e in blocked_executors if e}
+        preferred = [link for link in out if (link.executor or '').strip().lower() not in skip]
+        if preferred:
+            return preferred
     return out
 
 
@@ -320,9 +328,10 @@ def _run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max
             if held is not None:
                 summary['stop'] = held
                 break
+            blocked_execs = getattr(_cfg, 'CALDERA_BLOCKED_EXECUTORS', ())
             offered = memory.mask(offered_links(client.get_all_candidates(op_id, paw), frozenset(blocked),
                                                 tactic_whitelist=tactic_whitelist, curated_ids=curated_ids,
-                                                agent_privilege=agent_privilege))
+                                                agent_privilege=agent_privilege, blocked_executors=blocked_execs))
             links = []
             for link in offered:
                 why_blocked = ability_memory.blocked_reason(link, run_families)
@@ -371,11 +380,12 @@ def _run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max
                               extra_terms=subgoal.focus_terms)
             notes = notes_text(memory.facts)
 
-            # RL gate (solution overview, figure 6): when the Confidence Gate passes, the RL action is the step's action
-            # and the LLM is not asked. Real operational context is supplied per candidate so RL differentiates abilities.
+            # RL gate (solution overview, figure 6): when the Confidence Gate passes and the previous step did not fail,
+            # the RL action is the step's action and the LLM is not asked. After a failure (consecutive >= 1), defer to
+            # Layer 2 (On-Prem LLM) or Layer 3 (API LLM at consecutive >= 2) to reason over the error and recover.
             rl_pick = None
             rl_step_info = None
-            if rl_chooser is not None:
+            if rl_chooser is not None and consecutive == 0:
                 terms = objective_terms(objective, plan, history_text=history)
                 terms.update(subgoal.focus_terms)
                 rl_contexts = [{

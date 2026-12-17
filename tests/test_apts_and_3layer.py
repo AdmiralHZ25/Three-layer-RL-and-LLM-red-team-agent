@@ -8,9 +8,11 @@ from types import SimpleNamespace
 import numpy as np
 import torch
 
-from red.caldera.agent_loop import run_agentic
+from red.caldera.ability_memory import outcome_ok
+from red.caldera.agent_loop import offered_links, run_agentic
 from red.caldera.apts import APTS_BASELINE, AuditChain, risk_tier, verify_audit_log
 from red.caldera.choosers import MultiRlChooser
+from red.caldera.models import PotentialLink
 from red.caldera.planner import build_choice_prompt, build_done_prompt, build_plan_prompt
 from red.llm import FakeLLM
 from tests.test_agentic_planner import FakeClient, _link
@@ -172,6 +174,50 @@ class ScaleInvariantRlGateTests(unittest.TestCase):
         _, info = chooser.choose(links, stage='advance', tick=1, horizon=10)
         self.assertLess(info['tau'], 0.85)
         self.assertFalse(info['gate_passed'])
+
+    def test_blocked_cmd_executor_skipped_when_psh_exists(self):
+        cmd_link = PotentialLink('p1', 'C1', name='Query User', tactic='discovery', executor='cmd', target='lab-vm-1')
+        psh_link = PotentialLink('p1', 'P1', name='Enum Accounts', tactic='discovery', executor='psh', target='lab-vm-1')
+        kept = offered_links([cmd_link, psh_link], blocked_executors=('cmd',))
+        self.assertEqual([l.ability_id for l in kept], ['P1'])
+        # Fallback when only cmd exists
+        kept_only_cmd = offered_links([cmd_link], blocked_executors=('cmd',))
+        self.assertEqual([l.ability_id for l in kept_only_cmd], ['C1'])
+
+    def test_winpwn_downloadstring_exception_not_counted_as_success(self):
+        self.assertFalse(outcome_ok('0', "[stderr] Exception calling 'DownloadString' with '1' argument(s)"))
+
+    def test_rl_defers_to_onprem_llm_after_one_failure_then_recovers(self):
+        links = [
+            _link('R_FAIL', name='Discovery One', tactic='discovery'),
+            _link('R_WIN', name='Discovery Two', tactic='discovery'),
+        ]
+        client = FakeClient(
+            links,
+            outputs={'R_FAIL': '', 'R_WIN': 'Host Name: LAB-REC'},
+            statuses={'R_FAIL': '1', 'R_WIN': '0'},
+        )
+        qm = [[1.0] * 5, [0.5] * 5]
+        rl = MultiRlChooser({'recon': _StubRlAgent(qm)}, theta=0.85, delta=0.8)
+
+        def resp(p):
+            if 'Write a short plan' in p:
+                return 'PLAN:\n1. Discover host\n2. Verify'
+            if 'Choose up to' in p:
+                return 'ACTION: 0'
+            if 'LAB-REC' in p:
+                return 'DONE: yes\nEVIDENCE: Host Name: LAB-REC'
+            return 'DONE: no\nEVIDENCE:'
+
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = run_agentic(
+                client, FakeLLM(responder=resp), 'Discover host containing "LAB-REC"',
+                'p1', ('lab-vm-1',), Path(tmp) / 'run', stop_file=Path(tmp) / 'STOP',
+                max_steps=4, rl_chooser=rl, log=lambda _: None,
+            )
+        self.assertEqual(summary['rl_actions'], 1)
+        self.assertEqual(summary['llm_actions'], 1)
+        self.assertTrue(summary['objective_reached'])
 
 
 if __name__ == '__main__':

@@ -142,18 +142,26 @@ class MultiRlChooser:
         return key, agent, eligible, qm, tactics
 
     def choose(self, links, stage=None, tick=0, horizon=1, history=None, contexts=None, rel_delta=0.25):
-        routed, agent, eligible, qm, tactics = self._route(links, tick, horizon, stage, contexts=contexts)
+        # Evaluate RL on tactic+time features (trained CAGE-4 contract; avoids untrained context slots causing
+        # spurious head disagreement between identical-tactic abilities). shortlist() already ranks abilities by
+        # objective + observation sub-goal relevance within each tactic.
+        routed, agent, eligible, qm, tactics = self._route(links, tick, horizon, stage, contexts=None)
         if not eligible:
             return None, {'source': 'rl_no_mapped_candidate', 'stage': stage}
         d = self.gate.decide(qm, agent.cfg.main_head)
         pick = d['action']
+        chosen_tactic = tactics[pick]
+        # Tactic-level head agreement (same contract as vote(): RL decides the tactic, shortlist/LLM the ability).
+        head_picks = qm.argmax(axis=0)
+        tau_tactic = float(np.mean([tactics[int(p)] == chosen_tactic for p in head_picks]))
         q_mean = float(np.mean(qm[pick, :]))
         sigma_rel = float(d['sigma'] / max(abs(q_mean), 1.0))
-        # Scale-invariant gate: passes when head agreement tau >= theta AND either raw sigma <= delta
+        # Scale-invariant gate: passes when tactic agreement tau >= theta AND either raw sigma <= delta
         # (CAGE-4 scale) or relative spread sigma / |Q_mean| <= rel_delta (handles high-Q specialists like advance).
-        gate_passed = bool(d['tau'] >= self.gate.theta and (d['sigma'] <= self.gate.delta or sigma_rel <= rel_delta))
-        info = {'source': 'RL', 'stage': routed, 'requested_stage': stage, 'tactic': tactics[pick], 'tau': d['tau'],
-                'sigma': d['sigma'], 'sigma_rel': round(sigma_rel, 4), 'q_mean': round(q_mean, 3),
+        gate_passed = bool(tau_tactic >= self.gate.theta and (d['sigma'] <= self.gate.delta or sigma_rel <= rel_delta))
+        info = {'source': 'RL', 'stage': routed, 'requested_stage': stage, 'tactic': chosen_tactic,
+                'tau': tau_tactic, 'tau_index': d['tau'], 'sigma': d['sigma'],
+                'sigma_rel': round(sigma_rel, 4), 'q_mean': round(q_mean, 3),
                 'gate_passed': gate_passed}
         return eligible[pick], info
 

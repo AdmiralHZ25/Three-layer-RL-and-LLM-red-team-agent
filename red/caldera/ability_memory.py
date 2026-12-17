@@ -36,7 +36,8 @@ _SCOPE_WORDS = frozenset({'windows', 'powershell', 'cmd', 'local', 'domain', 'ba
 
 # Output text that means the command failed even when the status is 0.
 FAILURE_MARKERS = ('is not recognized', 'Access is denied', 'Invalid command', 'cannot find the path',
-                   'Encountered an error starting the process', 'Unknown command', 'not recognized as')
+                   'Encountered an error starting the process', 'Unknown command', 'not recognized as',
+                   'Exception calling', 'Unable to connect to the remote server')
 
 _DOMAIN_NAME = re.compile(r'\bdomain\b|active directory|powerview|adfind|get-ad|\bLDAP\b', re.I)
 
