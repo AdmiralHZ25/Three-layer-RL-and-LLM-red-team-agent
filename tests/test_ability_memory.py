@@ -8,8 +8,12 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from red.caldera.ability_memory import AbilityMemory, family_key, is_domain_ability, outcome_ok
+from red.caldera.ability_memory import AbilityMemory, family_key, is_domain_ability, is_timeout_status, outcome_ok
 from red.caldera.planner import build_plan_prompt
+from red.caldera.probe import run_probe
+from red.llm import FakeLLM
+from tests.test_agentic_planner import FakeClient
+from tests.test_agentic_planner import _link as full_link
 
 
 def _link(ability_id, name):
@@ -87,6 +91,32 @@ class MemoryTests(unittest.TestCase):
 
     def test_a_normal_ability_is_not_refused(self):
         self.assertIsNone(AbilityMemory().blocked_reason(_link('H', 'Hostname Discovery (Windows)'), set()))
+
+    def test_client_wait_timeout_string_counts_as_timeout(self):
+        self.assertTrue(is_timeout_status('124'))
+        self.assertTrue(is_timeout_status('timeout'))
+        self.assertFalse(is_timeout_status('1'))
+        m = AbilityMemory(path=self.path)
+        m.record('T', 'Slow Scan', 'timeout', '')
+        m.record('T', 'Slow Scan', 'timeout', '')
+        self.assertTrue(AbilityMemory(path=self.path).blocked_across_runs('T'))
+
+    def test_probe_uses_and_updates_ability_memory(self):
+        mem = AbilityMemory(path=self.path)
+        mem.record('OLD_BAD', 'Slow Scan', 'timeout', '')
+        mem.record('OLD_BAD', 'Slow Scan', 'timeout', '')
+        links = [
+            full_link('OLD_BAD', name='Slow Scan', tactic='discovery'),
+            full_link('GOOD', name='Hostname Discovery', tactic='discovery'),
+        ]
+        client = FakeClient(links, outputs={'GOOD': 'Host Name: LAB-1'}, statuses={'GOOD': '0'})
+        llm = FakeLLM(responder=lambda p: 'ACTION: 0' if 'Choose up to' in p else 'DONE: no\nEVIDENCE:')
+        with tempfile.TemporaryDirectory() as run_tmp:
+            run_probe(client, llm, 'discover host', 'p1', ('lab-vm-1',), Path(run_tmp) / 'probe',
+                      Path(run_tmp) / 'STOP', max_steps=1, ability_memory=mem, log=lambda _: None)
+        self.assertEqual(client.submitted, ['GOOD'])
+        saved = json.loads(self.path.read_text(encoding='utf-8'))
+        self.assertEqual(saved['GOOD']['ok'], 1)
 
 
 class PlannerHostTests(unittest.TestCase):

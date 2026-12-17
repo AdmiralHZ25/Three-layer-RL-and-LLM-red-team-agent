@@ -23,6 +23,12 @@ from pathlib import Path
 
 OK_STATUS = '0'
 TIMEOUT_STATUS = '124'
+TIMEOUT_STATUSES = frozenset({'124', 'timeout'})
+
+
+def is_timeout_status(status):
+    """True for both Caldera's kill code ('124') and client.wait()'s poll timeout ('timeout')."""
+    return str(status).strip().lower() in TIMEOUT_STATUSES
 
 # Words that say where or how an ability runs, not what it does. They are ignored when two names are compared.
 _SCOPE_WORDS = frozenset({'windows', 'powershell', 'cmd', 'local', 'domain', 'basic', 'via', 'wmic', 'all', 'on',
@@ -91,7 +97,7 @@ class AbilityMemory:
             entry = self._data.setdefault(ability_id, {'name': name, 'ok': 0, 'timeouts': 0, 'errors': 0})
             if ok:
                 entry['ok'] += 1
-            elif str(status) == TIMEOUT_STATUS:
+            elif is_timeout_status(status):
                 entry['timeouts'] += 1
             else:
                 entry['errors'] += 1

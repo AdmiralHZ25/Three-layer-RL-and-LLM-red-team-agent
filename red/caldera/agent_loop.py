@@ -31,23 +31,28 @@ An ability is never offered to the planner when:
   - once the run has seen that the Atomic Red Team module is missing, its command needs that module.
 Output text is data from the target. It is labelled as data in every prompt.
 """
+import inspect
 import json
 import re
 import time
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
+from red import config as _cfg
 from red.caldera.action_scope import PARTITION_TACTICS, forbidden_reason
+from red.caldera.apts import AuditChain, normalize_autonomy_level, risk_tier
 from red.caldera.facts import extract_facts
 from red.caldera.mapping import tactic_class
 from red.caldera.memory import RunMemory
+from red.caldera.mission import DEFAULT_MISSION, MilestoneTracker, derive_subgoal
 from red.caldera.planner import (BATCH_MAX, CHECK_MAX_TOKENS, CHOICE_MAX_TOKENS, PLAN_MAX_TOKENS, SHORTLIST_SIZE,
                                  build_choice_prompt, build_done_prompt, build_plan_prompt, evidence_in_output,
-                                 notes_text, parse_batch, parse_done, parse_plan, phrases_shown, required_phrases,
-                                 shortlist)
+                                 notes_text, objective_terms, parse_batch, parse_done, parse_plan, phrases_shown,
+                                 relevance_score, required_phrases, shortlist)
 from red.caldera.runner import _new_facts
 from red.caldera.scope import Scope, ScopeViolation, plain_command, scope_problem
-from red.caldera.ability_memory import AbilityMemory, family_key, outcome_ok
+from red.caldera.ability_memory import AbilityMemory, family_key, is_timeout_status, outcome_ok
 from red.caldera.stage_router import StageProgress, stage_candidates, stage_links, stage_open
 
 OK_STATUS = '0'
@@ -160,19 +165,22 @@ def _objective_check(llm, objective, raw):
             'claimed_without_evidence': done and not verified}
 
 
-def _log(steps, step, link, choice, status, output=None, link_id=None, check=None):
+def _log(steps, step, link, choice, status, output=None, link_id=None, check=None, audit_chain=None):
     rec = {'step': step, 'time': datetime.now().isoformat(timespec='seconds'), 'status': status,
            'ability_id': link.ability_id if link else None,
            'ability_name': link.name if link else None,
            'executor': link.executor if link else None,
            'technique': link.technique_id if link else None,
            'target': link.target if link else None,
+           'risk': risk_tier(link.tactic) if link else None,
            'link_id': link_id,
            'choice': choice}
     if output is not None:
         rec['output'] = output
     if check is not None:
         rec['objective_check'] = check
+    if audit_chain is not None:
+        rec = audit_chain.seal(rec)
     steps.write(json.dumps(rec, ensure_ascii=False, default=str) + '\n')
     steps.flush()
 
@@ -262,9 +270,15 @@ def _run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max
         mode = 'rl+llm+api' if llm_api is not None else 'rl+llm'
     else:
         mode = 'llm+api' if llm_api is not None else 'llm'
+    autonomy_level = normalize_autonomy_level(getattr(_cfg, 'RED_AUTONOMY_LEVEL', 'L3'))
+    audit_chain = AuditChain()
+    milestones = MilestoneTracker()
+    blocked_counts = Counter()
+    accumulated_outputs = []   # successful raw outputs kept across steps for multi-part objective verification
     summary = {'objective': objective, 'planner': getattr(llm, 'model', ''), 'mode': mode, 'paw': paw,
                'max_steps': max_steps, 'steps_sent': 0, 'batches': 0, 'failures': 0,
                'rl_actions': 0, 'llm_actions': 0, 'llm_rejected': 0, 'api_llm_actions': 0, 'api_llm_rejected': 0,
+               'api_escalations': 0,
                'objective_reached': False, 'evidence': None,
                'stop': None, 'started': datetime.now().isoformat(timespec='seconds'), 'blocked': [], 'plan': [],
                'unverified_claims': 0, 'required': list(required_phrases(objective))}
@@ -306,10 +320,16 @@ def _run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max
             if held is not None:
                 summary['stop'] = held
                 break
-            links = memory.mask(offered_links(client.get_all_candidates(op_id, paw), frozenset(blocked),
-                                              tactic_whitelist=tactic_whitelist, curated_ids=curated_ids,
-                                              agent_privilege=agent_privilege))
-            links = [link for link in links if ability_memory.blocked_reason(link, run_families) is None]
+            offered = memory.mask(offered_links(client.get_all_candidates(op_id, paw), frozenset(blocked),
+                                                tactic_whitelist=tactic_whitelist, curated_ids=curated_ids,
+                                                agent_privilege=agent_privilege))
+            links = []
+            for link in offered:
+                why_blocked = ability_memory.blocked_reason(link, run_families)
+                if why_blocked is not None:
+                    blocked_counts[why_blocked] += 1
+                    continue
+                links.append(link)
             # Pull facts discovered by other parallel paths into local memory so the LLM
             # prompt (notes_text) and facts counters reflect the full shared picture.
             if hub is not None:
@@ -343,26 +363,55 @@ def _run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max
             summary.setdefault('stage_steps', {})
             summary['stage_steps'][stage_used] = summary['stage_steps'].get(stage_used, 0) + 1
             history = memory.history_text()
-            short = shortlist(links, objective, plan, SHORTLIST_SIZE, history_text=history)
+            subgoal = derive_subgoal(
+                stage_gate.foothold, memory.facts, elevated or stage_gate.priv_gained,
+                stage_gate.advance_done, history_text=history,
+            )
+            short = shortlist(links, objective, plan, SHORTLIST_SIZE, history_text=history,
+                              extra_terms=subgoal.focus_terms)
             notes = notes_text(memory.facts)
 
             # RL gate (solution overview, figure 6): when the Confidence Gate passes, the RL action is the step's action
-            # and the LLM is not asked.
+            # and the LLM is not asked. Real operational context is supplied per candidate so RL differentiates abilities.
             rl_pick = None
             rl_step_info = None
             if rl_chooser is not None:
-                _rl_idx, rl_step_info = rl_chooser.choose(short, stage=active, tick=step, horizon=max_steps)
+                terms = objective_terms(objective, plan, history_text=history)
+                terms.update(subgoal.focus_terms)
+                rl_contexts = [{
+                    'foothold': stage_gate.foothold,
+                    'facts_count': len(memory.facts),
+                    'elevated': elevated or stage_gate.priv_gained,
+                    'advance_done': stage_gate.advance_done,
+                    'consecutive_failures': consecutive,
+                    'relevance': relevance_score(cand, terms),
+                    'risk': risk_tier(cand.tactic),
+                } for cand in short]
+                choose_params = inspect.signature(rl_chooser.choose).parameters
+                if 'contexts' in choose_params:
+                    _rl_idx, rl_step_info = rl_chooser.choose(
+                        short, stage=active, tick=step, horizon=max_steps, contexts=rl_contexts)
+                else:
+                    _rl_idx, rl_step_info = rl_chooser.choose(short, stage=active, tick=step, horizon=max_steps)
                 if _rl_idx is not None and rl_step_info.get('gate_passed'):
                     rl_pick = short[_rl_idx]
 
-            # The LLM offers up to BATCH_MAX candidates for this one step (both modes). In RL+LLM the vote screens them
-            # and every accepted one is sent together on the single beacon; in LLM-only the whole batch is sent.
+            # The LLM offers up to BATCH_MAX candidates for this one step (both modes).
+            # When Layer 3 (API LLM) is configured and On-Prem has failed 2+ steps in a row, escalate directly to Layer 3.
             llm_budget = BATCH_MAX
+            subgoal_line = f'{subgoal.name}: {subgoal.directive}'
+            choice_prompt = build_choice_prompt(
+                objective, short, notes, history, plan, verify=verifying, batch_max=llm_budget,
+                stage=active, privilege=agent_privilege, autonomy_level=autonomy_level, subgoal=subgoal_line,
+            )
+            escalated_stuck = False
             if rl_pick is None:
-                kind, value, reply, err = _ask_choice(
-                    llm, build_choice_prompt(objective, short, notes, history, plan, verify=verifying,
-                                             batch_max=llm_budget),
-                    len(short), max_n=llm_budget)
+                if llm_api is not None and consecutive >= 2:
+                    escalated_stuck = True
+                    summary['api_escalations'] += 1
+                    kind, value, reply, err = _ask_choice(llm_api, choice_prompt, len(short), max_n=llm_budget)
+                else:
+                    kind, value, reply, err = _ask_choice(llm, choice_prompt, len(short), max_n=llm_budget)
             else:
                 kind, value, reply, err = 'indices', [], '', None
 
@@ -370,7 +419,7 @@ def _run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max
                 # The planner decided by itself that the objective is done or cannot be reached. Its reason is kept.
                 summary['stop'] = f'planner_stopped: {value}'
                 _log(steps, step, None, {'planner': 'action', 'reply': reply[:300], 'rl_info': rl_step_info},
-                     'not sent')
+                     'not sent', audit_chain=audit_chain)
                 break
 
             verdict = None
@@ -378,39 +427,40 @@ def _run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max
             if rl_pick is not None:
                 batch, source = [rl_pick], 'RL'
             elif kind != 'indices':
-                batch, source = [], 'LLM'
+                batch, source = [], ('api_llm' if escalated_stuck else 'LLM')
             elif rl_chooser is None:
                 # LLM-only: the same screen as the RL path, so an off-scope pick is dropped here instead of ending the
                 # whole run in Scope.check_link. The accepted picks still run together on the beacon.
                 accepted_idx, tried = select_accepted_batch(
                     value[:llm_budget], lambda c: _sendable_verdict(short[c], own_hosts), llm_budget)
-                batch, source = [short[i] for i in accepted_idx], 'LLM'
+                batch = [short[i] for i in accepted_idx]
+                source = 'api_llm' if escalated_stuck else 'LLM'
                 if value and not accepted_idx:
                     err = 'every pick was refused by the scope screen'   # not a format problem
-                verdict = {'accepted': bool(batch), 'batch_accepted': len(batch), 'mode': 'llm_only', 'tried': tried}
+                verdict = {'accepted': bool(batch), 'batch_accepted': len(batch),
+                           'mode': 'api_stuck_recovery' if escalated_stuck else 'llm_only', 'tried': tried}
             else:
-                # RL Confidence Gate DEFERRED (RL not confident) -> the LLM decides this step. Acceptance is a
-                # safety/legality screen only (_mapped_verdict; Scope.check_link enforces allow-list/host/controls
-                # below), NOT an RL majority vote -- the RL veto applies only when RL IS confident (then it acts above).
-                # Every screened candidate (up to BATCH_MAX) is sent TOGETHER on the single beacon: several attacks at
-                # once to find and hit a vulnerability fast, no second beacon needed.
-                source = 'LLM'
+                # RL Confidence Gate DEFERRED (RL not confident) -> the LLM decides this step.
+                source = 'api_llm' if escalated_stuck else 'LLM'
                 accepted_idx, tried = select_accepted_batch(
                     value[:llm_budget],
                     lambda c: _sendable_verdict(short[c], own_hosts),
                     BATCH_MAX)
                 batch = [short[i] for i in accepted_idx]
-                verdict = {'accepted': bool(batch), 'batch_accepted': len(batch), 'mode': 'llm_decides', 'tried': tried}
+                verdict = {'accepted': bool(batch), 'batch_accepted': len(batch),
+                           'mode': 'api_stuck_recovery' if escalated_stuck else 'llm_decides', 'tried': tried}
 
-            # Layer 3 (API LLM): try if on-prem LLM was rejected by Acceptance Gate.
-            if not batch and rl_chooser is not None and llm_api is not None:
+            # Layer 3 (API LLM): cascade fallback when on-prem LLM produced no usable/sendable action.
+            if not batch and not escalated_stuck and llm_api is not None:
+                summary['api_escalations'] += 1
                 api_kind, api_value, api_reply, api_err = _ask_choice(
                     llm_api,
-                    build_choice_prompt(objective, short, notes, history, plan, verify=verifying, batch_max=1),
+                    build_choice_prompt(objective, short, notes, history, plan, verify=verifying, batch_max=1,
+                                        stage=active, privilege=agent_privilege, autonomy_level=autonomy_level),
                     len(short), max_n=1,
                 )
                 if api_kind == 'indices' and api_value:
-                    api_verdict = _sendable_verdict(short[api_value[0]], own_hosts)   # RL deferred -> safety screen, not RL veto
+                    api_verdict = _sendable_verdict(short[api_value[0]], own_hosts)
                     if api_verdict['accepted']:
                         batch = [short[api_value[0]]]
                         source = 'api_llm'
@@ -420,10 +470,10 @@ def _run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max
             if not batch and rl_chooser is not None:
                 # RL+LLM mode: no acceptable action this step (on-prem and API LLM both rejected or absent).
                 summary['llm_rejected'] += 1
-                if api_verdict is not None:
+                if api_verdict is not None or escalated_stuck:
                     summary['api_llm_rejected'] += 1
                 _log(steps, step, None, {'planner': 'action', 'reply': reply[:300], 'rl_info': rl_step_info,
-                                         'error': err, 'acceptance': verdict}, 'not sent')
+                                         'error': err, 'acceptance': verdict}, 'not sent', audit_chain=audit_chain)
                 consecutive += 1
                 if consecutive >= max_failures:
                     summary['stop'] = f'{max_failures} steps rejected by Acceptance Gate in a row'
@@ -433,7 +483,7 @@ def _run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max
             if not batch:
                 summary['stop'] = _refusal('action', err, reply)
                 _log(steps, step, None, {'planner': 'action', 'reply': reply[:300], 'rl_info': rl_step_info,
-                                         'error': err}, 'not sent')
+                                         'error': err}, 'not sent', audit_chain=audit_chain)
                 break
             ids = frozenset(candidate.ability_id for candidate in links)
             scope = Scope(paw=paw, lab_hosts=tuple(lab_hosts), allowed_abilities=ids, max_steps=max_steps,
@@ -444,11 +494,12 @@ def _run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max
             except ScopeViolation as exc:
                 summary['stop'] = f'scope: {exc}'
                 for link in batch:
-                    _log(steps, step, link, {'batch_size': len(batch), 'reply': reply[:300]}, 'not sent')
+                    _log(steps, step, link, {'batch_size': len(batch), 'reply': reply[:300]}, 'not sent',
+                         audit_chain=audit_chain)
                 break
             choice_base = {'batch_size': len(batch), 'reply': reply[:300], 'rl_info': rl_step_info,
                            'source': source, 'acceptance': verdict, 'api_acceptance': api_verdict,
-                           'stage': stage_used, 'stage_why': stage_why}
+                           'stage': stage_used, 'stage_why': stage_why, 'subgoal': subgoal.name}
             # One open experience record per link, closed below once its outcome is known.
             if experience_recorder is not None:
                 experience_recorder.record_batch(batch, tick=step)
@@ -470,13 +521,15 @@ def _run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max
                 raws.append(raw or '')
                 ok_link = ability_memory.record(link.ability_id, link.name, status, raw or '')
                 stage_gate.note_success(link.tactic, ok=ok_link)
-                if str(status) == '124' or 'is not recognized' in (raw or ''):
+                if is_timeout_status(status) or 'is not recognized' in (raw or ''):
                     # Timed out, or the command does not exist here: no sibling of this ability is tried again in this run.
                     run_families.add(family_key(link.name, fallback=link.ability_id))
                 outputs.append(memory.record(step, link, status, raw))
                 facts_before = len(memory.facts)
                 memory.add_facts(_new_facts(extract_facts(raw), own_hosts))
                 facts_gained.append(len(memory.facts) - facts_before)
+                milestones.update(link.tactic, ok_link, facts=memory.facts,
+                                  elevated=(elevated or stage_gate.priv_gained), raw_output=raw or '')
                 # Publish all locally known facts to the shared hub so other paths benefit.
                 # hub.write() deduplicates by (kind, value), so re-writing old facts is safe.
                 if hub is not None:
@@ -488,17 +541,22 @@ def _run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max
                     blocked.add('atomic')
                     summary['blocked'] = sorted(blocked)
             succeeded = [raw for raw, status in zip(raws, statuses) if outcome_ok(status, raw)]
-            check = _objective_check(llm, objective, '\n'.join(succeeded)) if succeeded else None
+            if succeeded:
+                for s_raw in succeeded:
+                    accumulated_outputs.append(s_raw[:1000])
+                accumulated_outputs = accumulated_outputs[-6:]
+            combined_evidence = '\n---\n'.join(accumulated_outputs)
+            check = _objective_check(llm, objective, combined_evidence) if succeeded else None
             if check is not None:
-                # The objective may name the words the output must show (memuat "..."). The quote of the planner alone
-                # is not enough: the output must show those words too.
+                # The objective may name the words the output must show (memuat "..."). Checked against accumulated
+                # successful outputs so multi-step objectives can be verified across steps.
                 mode, phrases = required_phrases(objective)
-                check['required_shown'] = phrases_shown(mode, phrases, '\n'.join(succeeded))
+                check['required_shown'] = phrases_shown(mode, phrases, combined_evidence)
                 check['verified'] = bool(check['verified'] and check['required_shown'])
             for link, link_id, status, output, raw in zip(batch, link_ids, statuses, outputs, raws):
                 record_check = check if status == OK_STATUS else None
                 _log(steps, step, link, {**choice_base, 'tactic': link.tactic}, status, output, link_id=link_id,
-                     check=record_check)
+                     check=record_check, audit_chain=audit_chain)
                 # Pass the RAW step output to HexStrike (not the 300-char `output` summary logged above):
                 # hash lines are often preceded by a banner that would otherwise push them past the cut.
                 if hexstrike is not None and status in (OK_STATUS, '1') and raw:
@@ -547,6 +605,10 @@ def _run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max
                 continue
             consecutive = 0
             step_objective_reached = bool(check and check['verified'])
+            if not step_objective_reached and objective == DEFAULT_MISSION and milestones.m4_impact:
+                step_objective_reached = True
+                check = {'done': True, 'verified': True, 'evidence': milestones.m4_evidence,
+                         'reason': 'M4_impact verified'}
             if step_objective_reached:
                 summary['objective_reached'] = True
                 summary['evidence'] = check['evidence']
@@ -561,6 +623,16 @@ def _run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max
             summary['stop'] = 'budget_used'
     if experience_recorder is not None:
         experience_recorder.flush()
+    m_sum = milestones.summary()
     summary['facts'] = sorted(memory.facts)
+    summary['milestones'] = m_sum['flags']
+    summary['highest_milestone'] = m_sum['highest']
+    summary['milestone_score'] = m_sum['score']
+    summary['apts'] = {
+        'autonomy_level': autonomy_level,
+        'audit_head_hash': audit_chain.head,
+        'blocked_counts': dict(blocked_counts),
+        'api_escalations': summary['api_escalations'],
+    }
     _finish(run_dir, summary)
     return summary

@@ -302,11 +302,33 @@ def _choose_agent(client):
 
 
 def _ask_objective():
-    """Ask for the objective in words. Enter = cancel. Returns the text or None."""
-    print('\nMission objective in plain language.')
-    print('Example: Find the domain controller and one user account usable in the lab network.')
-    text = input('Objective (Enter = cancel): ').strip()
-    return text or None
+    """Ask for the objective in words. Enter = fixed observation-driven mission (DEFAULT_MISSION)."""
+    from red.caldera.mission import DEFAULT_MISSION
+    print('\nMission objective (Enter = Fixed Observation-Driven Mission, recommended):')
+    print(f'  Default: {DEFAULT_MISSION}')
+    text = input('Custom objective (or Enter for default): ').strip()
+    return text or DEFAULT_MISSION
+
+
+def _auto_pick_lab_agent(client, C):
+    """Pick the first alive agent matching CALDERA_LAB_HOSTS (preferring CALDERA_PAW if set)."""
+    agents = client.list_agents()
+    if not agents:
+        return None
+    lab = {h.lower() for h in C.CALDERA_LAB_HOSTS}
+
+    def _in_lab(a):
+        seen = [a.get('host') or ''] + list(a.get('host_ip_addrs') or [])
+        return any(h.lower() in lab for h in seen if h)
+
+    in_lab = [a for a in agents if a.get('paw') and _in_lab(a)]
+    if not in_lab:
+        return None
+    if C.CALDERA_PAW:
+        match = next((a for a in in_lab if a.get('paw') == C.CALDERA_PAW), None)
+        if match:
+            return match
+    return next((a for a in in_lab if a.get('status') == 'alive'), None) or in_lab[0]
 
 
 def _load_rl_chooser():
@@ -326,7 +348,11 @@ def _load_rl_chooser():
         agents = {'general': MultiHeadDDQNAgent.load(GENERAL_CKPT)}
         for stage, ckpt in HIERARCHICAL_CKPTS.items():
             if ckpt.exists():
-                agents[stage] = MultiHeadDDQNAgent.load(ckpt)
+                loaded = MultiHeadDDQNAgent.load(ckpt)
+                if loaded.updates <= 0:
+                    print(f'Skipping untrained specialist {stage!r} ({ckpt.name}: 0 updates); will fall back to general.')
+                    continue
+                agents[stage] = loaded
         for a in agents.values():
             a.online.eval()
         theta, delta = read_gate_lock(GATE_LOCK)
@@ -451,6 +477,8 @@ def run_parallel_session(client, C, agents, objective, llm, llm_api, make_rl_cho
     if stop_file.exists():
         stop_file.unlink()
 
+    ability_mem = _ability_memory(C)
+
     # Probe first: a short recon-only pass (Recon-domain abilities only, stops once it has found a
     # few new facts) grounds the coordinator plan in what is actually on the target, instead of
     # writing it blind from the objective text alone. See red.caldera.probe.
@@ -462,7 +490,7 @@ def run_parallel_session(client, C, agents, objective, llm, llm_api, make_rl_cho
     probe_facts, probe_summary = run_probe(
         make_client(), llm, objective, agents[0]['paw'], lab_hosts, probe_dir, stop_file,
         curated_ids=_CURATED_IDS, agent_privilege=agents[0].get('privilege'), rl_chooser=probe_rl,
-        experience_recorder=probe_exp, llm_api=llm_api, log=log,
+        experience_recorder=probe_exp, llm_api=llm_api, ability_memory=ability_mem, log=log,
     )
     if probe_exp.transitions:
         probe_exp_path = probe_dir / 'experience.npz'
@@ -504,7 +532,7 @@ def run_parallel_session(client, C, agents, objective, llm, llm_api, make_rl_cho
         make_rl_chooser=make_rl_chooser,
         tactic_assignments=list(DEFAULT_ASSIGNMENTS),
         path_stages=['recon', 'advance', 'impact'],   # path i = stage i: impact waits until advance is done
-        ability_memory=_ability_memory(C),
+        ability_memory=ability_mem,
         hub=hub,
         experience_recorders=exp_recorders,
         curated_ids=_CURATED_IDS,
@@ -528,7 +556,10 @@ def run_parallel_session(client, C, agents, objective, llm, llm_api, make_rl_cho
         if s is None:
             continue
         status = 'REACHED' if s.get('objective_reached') else s.get('stop', 'unknown')
-        log(f'  Path {i} ({domain:<6}): steps_sent={s.get("steps_sent", 0)}  stop={status}')
+        ms = s.get('highest_milestone') or '-'
+        log(f'  Path {i} ({domain:<7}): sent={s.get("steps_sent", 0)}  '
+            f'RL={s.get("rl_actions", 0)}/LLM={s.get("llm_actions", 0)}/API={s.get("api_llm_actions", 0)}  '
+            f'milestone={ms}  stop={status}')
         if s.get('error'):
             log(f'    ERROR: {s["error"]}')
     hub_status = hub_final.status()
@@ -549,15 +580,17 @@ def run_parallel_session(client, C, agents, objective, llm, llm_api, make_rl_cho
 
 
 def caldera_run():
-    """Agentic operation. The person chooses the agent and writes the objective. The LLM plans and chooses each step
-    from what the server offers, inside the scope. One confirmation (1) starts the run. Nothing is asked during the run."""
+    """Autonomous operation (menu g). Default = 1-step launch (Enter): auto-picks the alive lab agent, uses the
+    fixed observation-driven mission (DEFAULT_MISSION), 3-Layer (RL + On-Prem LLM + API LLM), and 3-path parallel
+    stage-locked execution with zero per-step approval. Type 'c' for custom options."""
     from red import config as C
     from red.caldera.action_scope import FORBIDDEN_NAME_WORDS, FORBIDDEN_TACTICS
     from red.caldera.client import CalderaClient, CalderaError
+    from red.caldera.mission import DEFAULT_MISSION
     from red.caldera.run_plan import check_run_settings
     from red.caldera.scope import ScopeViolation
-    print('\n=== AUTONOMOUS OPERATION: RED agent picks each action ===')
-    print('Caldera server must be running.')
+    from red.llm import make_llm, make_llm_api
+    print('\n=== AUTONOMOUS OPERATION (OWASP APTS · 3-Layer RL + On-Prem + API) ===')
     if not C.CALDERA_URL or not C.CALDERA_API_KEY or not C.CALDERA_LAB_HOSTS:
         print('Set CALDERA_URL, CALDERA_API_KEY, and CALDERA_LAB_HOSTS first in this terminal. Nothing contacted.')
         return
@@ -570,25 +603,46 @@ def caldera_run():
         print('Cancelled: Ollama or the model is not ready. Check with option o.')
         return
 
-    print('\nAction selection mode:')
-    print('  1. LLM only  — LLM plans and picks every step')
-    print('  2. RL + LLM  — RL picks when confident, LLM fallback')
-    mode_input = input('Mode (Enter = 1): ').strip() or '1'
-    use_rl = mode_input == '2'
-    rl_chooser = _load_rl_chooser() if use_rl else None
-    if use_rl and rl_chooser is None:
-        use_rl = False   # fell back to LLM-only due to load error
-
-    print('\nPaths:')
-    print('  1. Single   — one sequential path')
-    print('  3. Parallel — 3 concurrent paths: Recon / Advance / Impact tactic domains')
-    paths_input = input('Paths (Enter = 1): ').strip() or '1'
-    use_parallel = paths_input == '3'
-
     client = CalderaClient()
     try:
-        # Parallel mode: 3 concurrent tactic-domain paths sharing one stop_file.
-        # RL+LLM mode is passed through so each path uses the same gate logic.
+        auto_agent = _auto_pick_lab_agent(client, C)
+        if auto_agent is None:
+            print(f'No Caldera agent matches CALDERA_LAB_HOSTS={C.CALDERA_LAB_HOSTS}. Deploy/check agent first.')
+            return
+        llm_api = make_llm_api()
+        print(f"  Target   : {auto_agent['host']} (paw={auto_agent['paw']}, priv={auto_agent.get('privilege') or 'unknown'})")
+        print(f"  Mode     : 3-Layer Parallel (RL + {C.LLM_MODEL} + API={'ON: ' + llm_api.model if llm_api else 'off'})")
+        print(f"  Mission  : Fixed observation-driven (auto sub-goals + milestones M1-M4)")
+        print(f"  Stop     : create {ROOT / 'runs' / 'caldera' / 'STOP'} anytime")
+        quick = input("Press Enter to START autonomously ('c' = custom options, 'q' = cancel): ").strip().lower()
+        if quick == 'q':
+            print('Cancelled. Nothing sent.')
+            return
+        if quick == '':
+            C.CALDERA_PAW = auto_agent['paw']
+            client.check_paw(auto_agent['paw'])
+            make_rl_fn = _load_rl_chooser if _load_rl_chooser() is not None else None
+            run_parallel_session(
+                client, C, [auto_agent, auto_agent, auto_agent], DEFAULT_MISSION,
+                make_llm(), llm_api, make_rl_chooser=make_rl_fn, use_mcp_server=False,
+            )
+            return
+
+        print('\nAction selection mode:')
+        print('  1. LLM only  — LLM plans and picks every step')
+        print('  2. RL + LLM  — RL picks when confident, LLM fallback')
+        mode_input = input('Mode (Enter = 2): ').strip() or '2'
+        use_rl = mode_input == '2'
+        rl_chooser = _load_rl_chooser() if use_rl else None
+        if use_rl and rl_chooser is None:
+            use_rl = False
+
+        print('\nPaths:')
+        print('  1. Single   — one sequential path')
+        print('  3. Parallel — 3 concurrent paths: Recon / Advance / Impact tactic domains')
+        paths_input = input('Paths (Enter = 3): ').strip() or '3'
+        use_parallel = paths_input == '3'
+
         if use_parallel:
             make_rl_chooser_fn = _load_rl_chooser if use_rl else None
             _caldera_run_parallel(client, C, make_rl_chooser=make_rl_chooser_fn)
@@ -599,9 +653,6 @@ def caldera_run():
             print('Cancelled. Nothing sent.')
             return
         objective = _ask_objective()
-        if objective is None:
-            print('Cancelled. Nothing sent.')
-            return
         run_root = ROOT / 'runs' / 'caldera'
         mode_label = 'RL + LLM (gate: RL picks first when confident)' if use_rl else f'LLM only ({C.LLM_MODEL})'
         print('\nSummary')
@@ -616,13 +667,8 @@ def caldera_run():
         blocked_words = ', '.join(FORBIDDEN_NAME_WORDS) or 'none'
         print(f"  scope     : blocked tactics: {blocked_tactics}; blocked name words: {blocked_words}")
         print(f"  stop file : create file {run_root / 'STOP'}")
-        print('The agent picks and sends actions itself. No per-step confirmation.')
-        if input('Type 1 to run, Enter to cancel: ').strip() != '1':
-            print('Cancelled. Nothing sent.')
-            return
-        record_exp = input('Record experience for RL fine-tuning? (y/Enter = yes, n = no): ').strip().lower() != 'n'
         run_single_session(client, C, agent, objective, use_rl=use_rl, rl_chooser=rl_chooser,
-                           record_experience=record_exp)
+                           record_experience=True)
     except (CalderaError, ScopeViolation, ValueError) as exc:
         print(f'Stopped: {exc}')
     except KeyboardInterrupt:
@@ -671,6 +717,8 @@ def run_single_session(client, C, agent, objective, use_rl=False, rl_chooser=Non
         log(f'  curated   : {len(_CURATED_IDS)} Windows ATT&CK abilities (filtered from Caldera YAML)')
     hexstrike = HexStrikeIntegration(hub=None, lab_hosts=C.CALDERA_LAB_HOSTS, log=log)
 
+    ability_mem = _ability_memory(C)
+
     # Probe first: a short recon-only pass grounds the plan in what is actually on the target
     # (run_agentic writes its own plan from seed_facts below), instead of writing it blind from
     # the objective text alone. See red.caldera.probe. Comparison baseline for the parallel
@@ -680,7 +728,7 @@ def run_single_session(client, C, agent, objective, use_rl=False, rl_chooser=Non
     probe_facts, probe_summary = run_probe(
         client, llm, objective, C.CALDERA_PAW, C.CALDERA_LAB_HOSTS, probe_dir, run_root / 'STOP',
         curated_ids=_CURATED_IDS, agent_privilege=agent.get('privilege'), rl_chooser=rl_chooser,
-        experience_recorder=probe_exp, llm_api=llm_api, log=log,
+        experience_recorder=probe_exp, llm_api=llm_api, ability_memory=ability_mem, log=log,
     )
     if probe_exp is not None and probe_exp.transitions:
         probe_exp_path = probe_dir / 'experience.npz'
@@ -690,7 +738,7 @@ def run_single_session(client, C, agent, objective, use_rl=False, rl_chooser=Non
     log('\nStarting. Each step is printed below.')
     summary = run_agentic(client, llm, objective, C.CALDERA_PAW, C.CALDERA_LAB_HOSTS, run_dir,
                           stop_file=run_root / 'STOP', max_steps=C.CALDERA_RUN_MAX_STEPS,
-                          ability_memory=_ability_memory(C),
+                          ability_memory=ability_mem,
                           max_seconds=C.CALDERA_RUN_MAX_SECONDS,
                           max_failures=C.CALDERA_MAX_CONSECUTIVE_FAILURES,
                           rl_chooser=rl_chooser,

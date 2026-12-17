@@ -49,3 +49,5 @@ CALDERA_LINK_TIMEOUT = float(os.environ.get('CALDERA_LINK_TIMEOUT', '240'))   # 
 CALDERA_RUN_MAX_STEPS = int(os.environ.get('CALDERA_RUN_MAX_STEPS', '10'))           # ceiling: 1 to 20
 CALDERA_RUN_MAX_SECONDS = float(os.environ.get('CALDERA_RUN_MAX_SECONDS', '1800'))   # ceiling for the whole run
 CALDERA_MAX_CONSECUTIVE_FAILURES = int(os.environ.get('CALDERA_MAX_CONSECUTIVE_FAILURES', '3'))
+# OWASP APTS Graduated Autonomy Level (L1..L4; default L3 = semi-autonomous within strict lab scope).
+RED_AUTONOMY_LEVEL = os.environ.get('RED_AUTONOMY_LEVEL', 'L3').strip().upper()

@@ -14,8 +14,31 @@ from red.caldera.mapping import TACTIC_NAMES
 CALDERA_FEATURE_DIM = len(TACTIC_NAMES) + 12  # = 20
 
 
-def caldera_features(tactic, tick, horizon):
+def caldera_features(tactic, tick, horizon, context=None):
+    """Build the 20-dim feature vector for one Caldera candidate.
+
+    Slots 0..7: ATT&CK tactic one-hot.
+    Slot  8   : normalized time tick / horizon.
+    Slots 9..19: operational context when ``context`` dict is provided (backward-compatible: all 0 when None):
+      9  foothold (0/1)
+      10 facts density (min(facts_count / 10, 1.0))
+      11 elevated (0/1)
+      12 advance_done (0/1)
+      13 consecutive failure pressure (min(consecutive / 3, 1.0))
+      14 candidate relevance to objective+plan (0..1)
+      15 APTS risk safety score (low=1.0, medium=0.5, high=0.0)
+    """
     vec = np.zeros(CALDERA_FEATURE_DIM, dtype=np.float32)
-    vec[TACTIC_NAMES.index(tactic)] = 1.0          # tactic one-hot
-    vec[len(TACTIC_NAMES)] = tick / max(horizon, 1) # time within the run (the first of the 12 values)
+    vec[TACTIC_NAMES.index(tactic)] = 1.0
+    base = len(TACTIC_NAMES)
+    vec[base] = tick / max(horizon, 1)
+    if context:
+        vec[base + 1] = 1.0 if context.get('foothold') else 0.0
+        vec[base + 2] = min(float(context.get('facts_count', 0)) / 10.0, 1.0)
+        vec[base + 3] = 1.0 if context.get('elevated') else 0.0
+        vec[base + 4] = 1.0 if context.get('advance_done') else 0.0
+        vec[base + 5] = min(float(context.get('consecutive_failures', 0)) / 3.0, 1.0)
+        vec[base + 6] = min(max(float(context.get('relevance', 0.0)), 0.0), 1.0)
+        risk = context.get('risk', 'medium')
+        vec[base + 7] = 1.0 if risk == 'low' else (0.0 if risk == 'high' else 0.5)
     return vec

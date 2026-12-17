@@ -9,14 +9,23 @@ import sys
 import types
 import unittest
 
-# Stub the torch/numpy-pulling imports so importing retrain stays pure.
-for _name, _attr in (('red.agents.rl', 'MultiHeadDDQNAgent'),
-                     ('red.caldera.experience', 'CalderaExperienceRecorder')):
-    _stub = types.ModuleType(_name)
-    setattr(_stub, _attr, object)
-    sys.modules[_name] = _stub
-
-from red.caldera.retrain import should_stop
+# Stub torch/numpy-pulling imports only if not already loaded, and restore sys.modules afterwards
+# so other test modules in the same unittest process are never polluted.
+_saved = {}
+try:
+    for _name, _attr in (('red.agents.rl', 'MultiHeadDDQNAgent'),
+                         ('red.caldera.experience', 'CalderaExperienceRecorder')):
+        if _name not in sys.modules:
+            _saved[_name] = None
+            _stub = types.ModuleType(_name)
+            setattr(_stub, _attr, object)
+            sys.modules[_name] = _stub
+    from red.caldera.retrain import should_stop
+finally:
+    for _name in _saved:
+        sys.modules.pop(_name, None)
+    if _saved:
+        sys.modules.pop('red.caldera.retrain', None)
 
 
 class ShouldStopTest(unittest.TestCase):

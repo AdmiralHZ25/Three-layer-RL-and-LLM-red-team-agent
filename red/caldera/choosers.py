@@ -110,22 +110,28 @@ class MultiRlChooser:
             return 'general', self.agents['general']
         return None, None
 
-    def _route(self, links, tick, horizon, stage=None):
+    def _route(self, links, tick, horizon, stage=None, contexts=None):
         """Return (routed_stage, agent, eligible_idx, q_matrix, tactics) or (None, None, [], None, [])."""
+        def _build_feats(eligible_idx, tactics_list):
+            if contexts is None:
+                return np.stack([caldera_features(t, tick, horizon) for t in tactics_list])
+            return np.stack([caldera_features(t, tick, horizon, context=contexts[i])
+                             for i, t in zip(eligible_idx, tactics_list)])
+
         if stage is not None:
             eligible = [i for i, l in enumerate(links) if tactic_class(l.tactic) and category_of(l.tactic) == stage]
             routed, agent = self._specialist(stage)
             if not eligible or agent is None:
                 return None, None, [], None, []
             tactics = [tactic_class(links[i].tactic) for i in eligible]
-            feats = np.stack([caldera_features(t, tick, horizon) for t in tactics])
+            feats = _build_feats(eligible, tactics)
             qm = agent.q_matrix(feats).detach().cpu().numpy().astype(np.float64)
             return routed, agent, eligible, qm, tactics
         eligible = [i for i, l in enumerate(links) if tactic_class(l.tactic)]
         if not eligible:
             return None, None, [], None, []
         tactics = [tactic_class(links[i].tactic) for i in eligible]
-        feats = np.stack([caldera_features(t, tick, horizon) for t in tactics])
+        feats = _build_feats(eligible, tactics)
         best = None   # (score, stage, agent, qm)
         for key, agent in self.agents.items():
             qm = agent.q_matrix(feats).detach().cpu().numpy().astype(np.float64)
@@ -135,20 +141,26 @@ class MultiRlChooser:
         _, key, agent, qm = best
         return key, agent, eligible, qm, tactics
 
-    def choose(self, links, stage=None, tick=0, horizon=1, history=None):
-        routed, agent, eligible, qm, tactics = self._route(links, tick, horizon, stage)
+    def choose(self, links, stage=None, tick=0, horizon=1, history=None, contexts=None, rel_delta=0.25):
+        routed, agent, eligible, qm, tactics = self._route(links, tick, horizon, stage, contexts=contexts)
         if not eligible:
             return None, {'source': 'rl_no_mapped_candidate', 'stage': stage}
         d = self.gate.decide(qm, agent.cfg.main_head)
         pick = d['action']
+        q_mean = float(np.mean(qm[pick, :]))
+        sigma_rel = float(d['sigma'] / max(abs(q_mean), 1.0))
+        # Scale-invariant gate: passes when head agreement tau >= theta AND either raw sigma <= delta
+        # (CAGE-4 scale) or relative spread sigma / |Q_mean| <= rel_delta (handles high-Q specialists like advance).
+        gate_passed = bool(d['tau'] >= self.gate.theta and (d['sigma'] <= self.gate.delta or sigma_rel <= rel_delta))
         info = {'source': 'RL', 'stage': routed, 'requested_stage': stage, 'tactic': tactics[pick], 'tau': d['tau'],
-                'sigma': d['sigma'], 'gate_passed': d['passed']}
+                'sigma': d['sigma'], 'sigma_rel': round(sigma_rel, 4), 'q_mean': round(q_mean, 3),
+                'gate_passed': gate_passed}
         return eligible[pick], info
 
-    def vote(self, links, index, tick=0, horizon=1, stage=None):
+    def vote(self, links, index, tick=0, horizon=1, stage=None, contexts=None):
         """Acceptance Gate using the routed specialist's heads: at least half must rank a candidate of the SAME
         tactic class as ``index`` first (RL decides the tactic, the LLM the exact action+target)."""
-        routed, agent, eligible, qm, tactics = self._route(links, tick, horizon, stage)
+        routed, agent, eligible, qm, tactics = self._route(links, tick, horizon, stage, contexts=contexts)
         if not eligible or index not in eligible:
             return {'accepted': False, 'mapped': False, 'votes': 0, 'heads': None, 'stage': routed}
         pos = eligible.index(index)

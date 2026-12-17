@@ -60,6 +60,8 @@ def main():
                              'red/caldera/probe.py; parallel is the standing default')
     parser.add_argument('--llm-only', action='store_true', help='no RL chooser; LLM decides every step')
     parser.add_argument('--objective', help='one fixed objective for every session, instead of rotating the defaults')
+    parser.add_argument('--fixed-mission', action='store_true',
+                        help='use the fixed observation-driven mission (DEFAULT_MISSION) for every session')
     parser.add_argument('--sleep', type=float, default=5.0, help='seconds to wait between sessions (default 5)')
     args = parser.parse_args()
 
@@ -86,9 +88,12 @@ def main():
     print(f"Mode: {'single-path' if args.single else 'parallel (Recon/Pivot/Impact)'}, "
           f"{'LLM-only' if make_rl_chooser is None else 'RL+LLM'}")
 
+    from red.caldera.mission import DEFAULT_MISSION
+
     reached = failed = 0
     for i in range(args.sessions):
-        objective = args.objective or DEFAULT_OBJECTIVES[i % len(DEFAULT_OBJECTIVES)]
+        objective = (DEFAULT_MISSION if args.fixed_mission
+                     else args.objective or DEFAULT_OBJECTIVES[i % len(DEFAULT_OBJECTIVES)])
         label = f'batch{i}_' + datetime.now().strftime('%Y%m%d-%H%M%S')
         print(f'\n=== session {i + 1}/{args.sessions} ({label}) ===')
         print(f'objective: {objective}')
