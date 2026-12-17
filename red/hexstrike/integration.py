@@ -5,38 +5,54 @@ Runs crack+verify in a background thread so the agent loop is not blocked.
 """
 import re
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
 from red.hexstrike.cracker import HashcatCracker, NetExecVerifier
 
 # ── hash extraction patterns ──────────────────────────────────────────────────
 
-# Mimikatz / secretsdump: user:RID:LMhash:NThash:::
+# Mimikatz lsadump::sam / secretsdump: user:RID:LMhash:NThash:::
 _MIMIKATZ_RE = re.compile(
-    r'([\w\.\-]+):\d+:[0-9a-fA-F]{32}:([0-9a-fA-F]{32}):::', re.MULTILINE
+    r'([\w.\-]+):\d+:[0-9a-fA-F]{32}:([0-9a-fA-F]{32}):::', re.MULTILINE
 )
-# Standalone 32-char hex (potential NT hash in various tool outputs)
-_STANDALONE_HASH_RE = re.compile(r'\b([0-9a-fA-F]{32})\b')
+# Mimikatz sekurlsa::logonpasswords block: Username : <user> ... NTLM : <32-hex>
+_SEKURLSA_USER_RE = re.compile(r'^\s*\*?\s*Username\s*:\s*([\w.\-$]+)', re.IGNORECASE)
+_SEKURLSA_NTLM_RE = re.compile(r'^\s*\*?\s*NTLM\s*:\s*([0-9a-fA-F]{32})\b', re.IGNORECASE)
 
-# LM-empty hash — not useful to crack
+# LM-empty and NT-empty hashes — not useful to crack
 _LM_EMPTY = 'aad3b435b51404eeaad3b435b51404ee'
+_NT_EMPTY = '31d6cfe0d16ae931b73c59d7e0c089c0'
 
 
 def extract_ntlm_hashes(text: str) -> list[dict]:
-    """Return list of {user, nt_hash} dicts parsed from tool output text."""
+    """Return list of {user, nt_hash} dicts parsed from structured credential-dump output.
+
+    Only structured formats (secretsdump/SAM `user:RID:LM:NT:::` and Mimikatz sekurlsa
+    `Username : ...` + `NTLM : <32-hex>`) are extracted. Arbitrary standalone 32-char hex
+    strings (GUIDs, MD5s, object IDs) are ignored to avoid false-positive Hashcat/SMB floods.
+    """
     found = {}
 
-    # Mimikatz / secretsdump format: highest confidence
-    for m in _MIMIKATZ_RE.finditer(text):
+    # 1. secretsdump / lsadump::sam format
+    for m in _MIMIKATZ_RE.finditer(text or ''):
         user, nt = m.group(1), m.group(2).lower()
-        if nt and nt != '0' * 32:
+        if nt and nt not in ('0' * 32, _LM_EMPTY, _NT_EMPTY):
             found[nt] = found.get(nt) or {'user': user, 'nt_hash': nt}
 
-    # Standalone 32-char hex (lower confidence — only add if not already found)
-    for m in _STANDALONE_HASH_RE.finditer(text):
-        nt = m.group(1).lower()
-        if nt not in found and nt != '0' * 32 and nt != _LM_EMPTY:
-            found[nt] = {'user': 'unknown', 'nt_hash': nt}
+    # 2. Mimikatz sekurlsa::logonpasswords format (Username followed by NTLM within same block)
+    current_user = None
+    for line in (text or '').splitlines():
+        um = _SEKURLSA_USER_RE.match(line)
+        if um:
+            cand = um.group(1)
+            current_user = None if cand.lower() in ('(null)', 'null') else cand
+            continue
+        nm = _SEKURLSA_NTLM_RE.match(line)
+        if nm and current_user:
+            nt = nm.group(1).lower()
+            if nt not in found and nt not in ('0' * 32, _LM_EMPTY, _NT_EMPTY):
+                found[nt] = {'user': current_user, 'nt_hash': nt}
 
     return list(found.values())
 
@@ -56,15 +72,19 @@ class HexStrikeIntegration:
         {'kind': 'smb_access',  'value': 'host user:password  shares=[ADMIN$,C$]'}
     """
 
-    def __init__(self, hub, lab_hosts: tuple, log=print):
+    def __init__(self, hub, lab_hosts: tuple, log=print, max_workers: int = 2):
         self._hub = hub
         self._lab_hosts = lab_hosts
         self._log = log
         self._seen_hashes: set[str] = set()   # avoid re-cracking same hash
         self._lock = threading.Lock()
+        self._pool = ThreadPoolExecutor(max_workers=max(1, int(max_workers)), thread_name_prefix='hexstrike')
+
+    def shutdown(self, wait: bool = False) -> None:
+        self._pool.shutdown(wait=wait)
 
     def process_step(self, output: str, path_id: int = 0) -> None:
-        """Parse output and launch background crack+verify for new hashes."""
+        """Parse output and submit bounded background crack+verify jobs for new hashes."""
         entries = extract_ntlm_hashes(output)
         new = []
         with self._lock:
@@ -77,9 +97,7 @@ class HexStrikeIntegration:
             if self._hub is not None:
                 self._hub.write('ntlm_hash', f"{entry['user']}:{entry['nt_hash']}", path_id)
             self._log(f'[hexstrike] hash found: {entry["user"]}:{entry["nt_hash"][:8]}… → cracking')
-            t = threading.Thread(target=self._crack_and_verify,
-                                 args=(entry, path_id), daemon=True)
-            t.start()
+            self._pool.submit(self._crack_and_verify, entry, path_id)
 
     def _crack_and_verify(self, entry: dict, path_id: int) -> None:
         user, nt_hash = entry['user'], entry['nt_hash']

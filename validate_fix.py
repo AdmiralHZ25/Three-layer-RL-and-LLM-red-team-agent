@@ -81,8 +81,8 @@ def main():
     from red.caldera.scope import ScopeViolation
     from red.llm import make_llm
 
-    if not C.CALDERA_URL or not C.CALDERA_API_KEY:
-        sys.exit('Set CALDERA_URL and CALDERA_API_KEY in the environment first.')
+    if not C.CALDERA_URL or not C.CALDERA_API_KEY or not C.CALDERA_LAB_HOSTS:
+        sys.exit('Set CALDERA_URL, CALDERA_API_KEY, and CALDERA_LAB_HOSTS in the environment first.')
 
     print('=== validate_fix.py: post-commit 1a347ae validation ===')
     print(f'Objective : {OBJECTIVE}')
@@ -98,9 +98,7 @@ def main():
         sys.exit(f'Caldera error: {exc}')
 
     paw = agent['paw']
-    host = agent['host']
     C.CALDERA_PAW = paw
-    C.CALDERA_LAB_HOSTS = (host,)
     client.check_paw(paw)
 
     run_dir = RUN_ROOT / f'validate_{datetime.now():%Y%m%d-%H%M%S}'
@@ -109,7 +107,7 @@ def main():
 
     try:
         summary = run_agentic(
-            client, llm, OBJECTIVE, paw, (host,), run_dir,
+            client, llm, OBJECTIVE, paw, C.CALDERA_LAB_HOSTS, run_dir,
             stop_file=RUN_ROOT / 'STOP',
             max_steps=MAX_STEPS,
             max_seconds=C.CALDERA_RUN_MAX_SECONDS,

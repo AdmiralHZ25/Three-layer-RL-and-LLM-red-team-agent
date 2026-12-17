@@ -73,7 +73,7 @@ def run_multi_agentic(make_client, llm, tasks, lab_hosts, base_run_dir, stop_fil
     if coordinator_plan is not None:
         log('[coordinator] using the plan supplied by the caller:\n'
             + '\n'.join(f'  {i}. {s}' for i, s in enumerate(coordinator_plan, 1)))
-    elif len(tasks) > 1:
+    elif len(tasks) > 1 and llm is not None and hasattr(llm, 'complete'):
         objective = tasks[0][0]
         log('[coordinator] generating shared plan'
             + (', grounded in probe facts' if coordinator_plan_facts else '') + ' …')
@@ -114,6 +114,7 @@ def run_multi_agentic(make_client, llm, tasks, lab_hosts, base_run_dir, stop_fil
                 continue
             if winner is None and summaries[i].get('objective_reached'):
                 winner = i
+                hub.set_stop(winner)
                 stop_file.touch()   # the other paths stop at their next step (each step checks stop_file)
     return {'winner': winner, 'elapsed_s': round(time.monotonic() - started, 2),
             'summaries': summaries, 'hub': hub}

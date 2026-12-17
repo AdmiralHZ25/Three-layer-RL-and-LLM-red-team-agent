@@ -132,7 +132,8 @@ class NetExecVerifier:
             return []
         try:
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-            shares = re.findall(r'\bREAD\b.*?(\S+)', r.stdout)
+            # NetExec --shares prints "<ShareName>  <READ|WRITE|READ,WRITE>  <Remark>".
+            shares = re.findall(r'(\S+)\s+(?:READ|WRITE)(?:,(?:READ|WRITE))?\b', r.stdout)
             return shares
         except (subprocess.TimeoutExpired, FileNotFoundError):
             return []

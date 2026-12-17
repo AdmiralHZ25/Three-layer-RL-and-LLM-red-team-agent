@@ -15,6 +15,7 @@ LLM_BACKEND = os.environ.get('RED_LLM_BACKEND', 'auto')        # auto | ollama |
 LLM_ENDPOINT = os.environ.get('RED_LLM_ENDPOINT', '')
 LLM_MODEL = os.environ.get('RED_LLM_MODEL', 'qwen3-red')        # Ollama model name (Qwen3-14B, Q2_K)
 LLM_TIMEOUT = float(os.environ.get('RED_LLM_TIMEOUT', '180'))
+LLM_NUM_CTX = int(os.environ.get('RED_LLM_NUM_CTX', '16384'))
 LLM_NO_THINK = os.environ.get('RED_LLM_NO_THINK', '').strip().lower() not in ('', '0', 'false', 'no')  # send think:false for non-qwen3 thinking models
 
 # Layer 3 (API LLM, optional cascade fallback when on-prem's picks are all rejected by the Acceptance

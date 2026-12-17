@@ -169,17 +169,31 @@ def merge_into_experience_pool(pool_path, new_paths, log=print):
         return
     pool_path = Path(pool_path)
     arrays = {}
+    heads = 5
     if pool_path.exists():
-        m = np.load(pool_path, allow_pickle=True)
-        arrays = {k: m[k] for k in m.files}
+        with np.load(pool_path, allow_pickle=False) as m:
+            arrays = {k: m[k] for k in m.files if k != 'meta'}
+            if 'meta' in m.files:
+                try:
+                    heads = int(json.loads(str(m['meta'])).get('heads', heads))
+                except (ValueError, TypeError):
+                    pass
     for ep in new_paths:
-        n = np.load(ep, allow_pickle=True)
-        if not arrays:
-            arrays = {k: n[k] for k in n.files}
-        else:
-            for k in ('feature', 'reward', 'done', 'duration', 'mask', 'next_count', 'next_feat'):
-                arrays[k] = np.concatenate([arrays[k], n[k]])
+        with np.load(ep, allow_pickle=False) as n:
+            if 'meta' in n.files:
+                try:
+                    heads = int(json.loads(str(n['meta'])).get('heads', heads))
+                except (ValueError, TypeError):
+                    pass
+            if not arrays:
+                arrays = {k: n[k] for k in n.files if k != 'meta'}
+            else:
+                for k in ('feature', 'reward', 'done', 'duration', 'mask', 'next_count', 'next_feat'):
+                    arrays[k] = np.concatenate([arrays[k], n[k]])
+    if not arrays:
+        return
+    total = int(arrays['feature'].shape[0])
+    meta = json.dumps({'n': total, 'heads': heads})
     pool_path.parent.mkdir(parents=True, exist_ok=True)
-    np.savez(pool_path, **arrays)
-    total = np.load(pool_path)['feature'].shape[0]
+    np.savez_compressed(pool_path, meta=meta, **arrays)
     log(f'{pool_path.name} updated → {total} transitions total')

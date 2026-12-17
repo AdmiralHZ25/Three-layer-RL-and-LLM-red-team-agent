@@ -372,10 +372,10 @@ def _caldera_run_parallel(client, C, make_rl_chooser=None):
         return
     agents = [agent, agent, agent]
 
-    # check_paw() reads config.CALDERA_PAW directly; set it now so all 3 threads pass validation.
+    # Validate the chosen agent against CALDERA_LAB_HOSTS from the environment (never overwrite the allow-list).
     from red import config as _rc_cfg
     _rc_cfg.CALDERA_PAW = agent['paw']
-    _rc_cfg.CALDERA_LAB_HOSTS = (agent['host'],)
+    client.check_paw(agent['paw'])
 
     objective = _ask_objective()
     if objective is None:
@@ -430,7 +430,12 @@ def run_parallel_session(client, C, agents, objective, llm, llm_api, make_rl_cho
     run_root = ROOT / 'runs' / 'caldera'
     stop_file = run_root / 'STOP'
     run_dir = run_root / (f'{run_label}_' + datetime.now().strftime('%Y%m%d-%H%M%S'))
-    lab_hosts = tuple({agent['host'] for agent in agents})
+    # Hard guardrail: lab_hosts comes strictly from CALDERA_LAB_HOSTS in the environment, never overwritten from the server.
+    lab_hosts = tuple(C.CALDERA_LAB_HOSTS)
+    if not lab_hosts:
+        raise ValueError('CALDERA_LAB_HOSTS is empty: set allowed lab host names/IPs in the environment first')
+    C.CALDERA_PAW = agents[0]['paw']
+    client.check_paw(C.CALDERA_PAW)
 
     def make_client():
         return CalderaClient()
@@ -545,8 +550,8 @@ def caldera_run():
     from red.caldera.scope import ScopeViolation
     print('\n=== AUTONOMOUS OPERATION: RED agent picks each action ===')
     print('Caldera server must be running.')
-    if not C.CALDERA_URL or not C.CALDERA_API_KEY:
-        print('Set CALDERA_URL and CALDERA_API_KEY first in this terminal. Nothing contacted.')
+    if not C.CALDERA_URL or not C.CALDERA_API_KEY or not C.CALDERA_LAB_HOSTS:
+        print('Set CALDERA_URL, CALDERA_API_KEY, and CALDERA_LAB_HOSTS first in this terminal. Nothing contacted.')
         return
     try:
         check_run_settings(C.CALDERA_RUN_MAX_STEPS, C.CALDERA_RUN_MAX_SECONDS, C.CALDERA_MAX_CONSECUTIVE_FAILURES)
@@ -634,14 +639,13 @@ def run_single_session(client, C, agent, objective, use_rl=False, rl_chooser=Non
     from red.llm import make_llm, make_llm_api
 
     run_root = ROOT / 'runs' / 'caldera'
-    # Used only for this run: the check in client.check_paw reads these settings.
+    # Hard guardrail: CALDERA_LAB_HOSTS comes strictly from the environment and is never overwritten from the server.
+    if not C.CALDERA_LAB_HOSTS:
+        raise ValueError('CALDERA_LAB_HOSTS is empty: set allowed lab host names/IPs in the environment first')
     C.CALDERA_PAW = agent['paw']
-    C.CALDERA_LAB_HOSTS = (agent['host'],)
     os.environ['CALDERA_PAW'] = agent['paw']
-    os.environ['CALDERA_LAB_HOSTS'] = agent['host']
     from red import config as _rc
     _rc.CALDERA_PAW = agent['paw']
-    _rc.CALDERA_LAB_HOSTS = (agent['host'],)
     client.check_paw(C.CALDERA_PAW)
     llm = make_llm()
     llm_api = make_llm_api()   # Layer 3 cascade fallback; None (off) unless RED_LLM_API_KEY/_MODEL are set

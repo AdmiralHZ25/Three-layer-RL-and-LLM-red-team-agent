@@ -486,7 +486,7 @@ def _run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max
                      check=record_check)
                 # Pass the RAW step output to HexStrike (not the 300-char `output` summary logged above):
                 # hash lines are often preceded by a banner that would otherwise push them past the cut.
-                if hexstrike is not None and status in (OK_STATUS, 1) and raw:
+                if hexstrike is not None and status in (OK_STATUS, '1') and raw:
                     hexstrike.process_step(raw, path_id)
             log(f'step {step}: ' + '; '.join(f'[{link.tactic}] {link.name or link.ability_id} -> {status}'
                                               for link, status in zip(batch, statuses)))

@@ -17,7 +17,7 @@ from .client import LLMClient, LLMResult
 
 class OllamaClient(LLMClient):
     def __init__(self, model='qwen3', base_url='http://127.0.0.1:11434', timeout=30.0,
-                 temperature=0.0, options=None, transport=None, no_think=False):
+                 temperature=0.0, options=None, transport=None, no_think=False, num_ctx=16384):
         self.model = model
         self.base_url = base_url.rstrip('/')
         self.timeout = timeout
@@ -25,6 +25,7 @@ class OllamaClient(LLMClient):
         self.options = dict(options or {})
         self._transport = transport          # callable(url, body:dict, timeout) -> dict; default: urllib
         self.no_think = no_think              # send think:false too (thinking models that aren't qwen3)
+        self.num_ctx = int(num_ctx)
 
     def _http(self, url, body):
         if self._transport is not None:
@@ -42,7 +43,7 @@ class OllamaClient(LLMClient):
         # reason or an evidence quote does not fit in 16 tokens (it was cut off in the 19 Nov runs).
         cap = 16 if num_predict is None else int(num_predict)
         body = {'model': self.model, 'prompt': prompt, 'stream': False,
-                'options': {'temperature': self.temperature, 'num_predict': cap, 'num_ctx': 1048576, **self.options}}
+                'options': {'temperature': self.temperature, 'num_predict': cap, 'num_ctx': self.num_ctx, **self.options}}
         # Disable thinking only for Qwen3 models: they enable chain-of-thought by default and
         # output a <think>…</think> block that breaks the integer-only acceptance gate.
         if self.no_think or 'qwen3' in self.model.lower():

@@ -4,16 +4,7 @@ The agent, in RL+LLM mode, screens several LLM candidates through the Acceptance
 together on the single beacon (up to BATCH_MAX). This tests that pure selection logic — no torch, no Caldera.
 Run from the RED_AGENT folder:  python -B -m unittest tests.test_batch_select -v
 """
-import types
-import sys
 import unittest
-
-# select_accepted_batch lives in agent_loop, which imports torch-pulling siblings; stub them so the import stays pure.
-for _name in ('red.caldera.experience', 'red.agents.rl'):
-    if _name not in sys.modules:
-        sys.modules[_name] = types.ModuleType(_name)
-sys.modules['red.caldera.experience'].CalderaExperienceRecorder = object
-sys.modules['red.agents.rl'].MultiHeadDDQNAgent = object
 
 from red.caldera.agent_loop import select_accepted_batch, _sendable_verdict
 
