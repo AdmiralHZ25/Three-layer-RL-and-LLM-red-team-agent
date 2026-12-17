@@ -48,11 +48,63 @@ class MilestoneTrackerTests(unittest.TestCase):
         mt.update('credential-access', ok=True, facts=[('host', 'LAB-1')])
         self.assertEqual(mt.summary()['highest'], 'M3')
 
-        mt.update('impact', ok=True, facts=[('host', 'LAB-1')], elevated=True, raw_output='Service stopped')
+        mt.update('impact', ok=True, facts=[('host', 'LAB-1')], priv_gained=True, raw_output='Service stopped')
         s = mt.summary()
         self.assertEqual(s['highest'], 'M4')
         self.assertEqual(s['score'], 4)
         self.assertIn('Service stopped', mt.m4_evidence)
+
+    def test_pre_elevated_recon_alone_does_not_unlock_m3(self):
+        mt = MilestoneTracker()
+        mt.update('discovery', ok=True, facts=[('ip', '192.168.56.10')], priv_gained=False)
+        self.assertEqual(mt.summary()['highest'], 'M1')
+        self.assertFalse(mt.m3_priv_or_cred)
+
+    def test_hallucinated_completion_stop_with_zero_success_is_refused(self):
+        links = [
+            _link('I1', name='Impact Action Alpha', tactic='impact'),
+            _link('I2', name='Impact Action Beta', tactic='impact'),
+        ]
+        client = FakeClient(
+            links,
+            outputs={'I1': '', 'I2': 'Service stopped cleanly'},
+            statuses={'I1': '1', 'I2': '0'},
+        )
+        calls = {'choice': 0}
+
+        def resp(prompt):
+            if 'Write a short plan' in prompt:
+                return 'PLAN:\n1. Try impact\n2. Verify'
+            if 'Choose up to' in prompt:
+                calls['choice'] += 1
+                if calls['choice'] == 2:
+                    return 'ACTION: STOP\nREASON: root.txt was already proven and objective is complete.'
+                return 'ACTION: 0'
+            return 'DONE: no\nEVIDENCE:'
+
+        api_calls = []
+
+        def api_resp(prompt):
+            api_calls.append(prompt)
+            return 'ACTION: 0'
+
+        from red.caldera.stage_router import StageProgress
+        gate = StageProgress()
+        gate.foothold = True
+        gate.learned = True
+        gate.advance_done = True
+        gate.priv_gained = True
+
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = run_agentic(
+                client, FakeLLM(responder=resp), DEFAULT_MISSION,
+                'p1', ('lab-vm-1',), Path(tmp) / 'run', stop_file=Path(tmp) / 'STOP',
+                max_steps=4, llm_api=FakeLLM(responder=api_resp),
+                path_stage='impact', stage_gate=gate, log=lambda _: None,
+            )
+        self.assertEqual(len(api_calls), 1)
+        self.assertTrue(summary['objective_reached'])
+        self.assertEqual(summary['highest_milestone'], 'M4')
 
 
 class EndToEndFixedMissionTests(unittest.TestCase):

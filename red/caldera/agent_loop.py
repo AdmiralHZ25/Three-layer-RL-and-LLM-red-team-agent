@@ -426,11 +426,17 @@ def _run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max
                 kind, value, reply, err = 'indices', [], '', None
 
             if kind == 'stop':
-                # The planner decided by itself that the objective is done or cannot be reached. Its reason is kept.
-                summary['stop'] = f'planner_stopped: {value}'
-                _log(steps, step, None, {'planner': 'action', 'reply': reply[:300], 'rl_info': rl_step_info},
-                     'not sent', audit_chain=audit_chain)
-                break
+                # Reject hallucinated completion claims (e.g. "root.txt already proven") when no link succeeded yet.
+                stop_claims_done = any(w in (value or '').lower()
+                                       for w in ('complete', 'proven', 'achieved', 'done', 'root.txt', 'objective'))
+                if stop_claims_done and not accumulated_outputs:
+                    kind, value, err = 'none', None, f'refused unverified stop claim: {value}'
+                else:
+                    # The planner decided by itself that the objective is done or cannot be reached. Its reason is kept.
+                    summary['stop'] = f'planner_stopped: {value}'
+                    _log(steps, step, None, {'planner': 'action', 'reply': reply[:300], 'rl_info': rl_step_info},
+                         'not sent', audit_chain=audit_chain)
+                    break
 
             verdict = None
             api_verdict = None
@@ -539,7 +545,7 @@ def _run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max
                 memory.add_facts(_new_facts(extract_facts(raw), own_hosts))
                 facts_gained.append(len(memory.facts) - facts_before)
                 milestones.update(link.tactic, ok_link, facts=memory.facts,
-                                  elevated=(elevated or stage_gate.priv_gained), raw_output=raw or '')
+                                  priv_gained=stage_gate.priv_gained, raw_output=raw or '')
                 # Publish all locally known facts to the shared hub so other paths benefit.
                 # hub.write() deduplicates by (kind, value), so re-writing old facts is safe.
                 if hub is not None:

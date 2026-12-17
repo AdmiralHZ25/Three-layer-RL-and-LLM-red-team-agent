@@ -78,7 +78,7 @@ class MilestoneTracker:
         self.m4_impact = False
         self.m4_evidence: str = ''
 
-    def update(self, tactic: str, ok: bool, facts=(), elevated: bool = False, raw_output: str = '') -> None:
+    def update(self, tactic: str, ok: bool, facts=(), priv_gained: bool = False, raw_output: str = '') -> None:
         facts_list = list(facts or [])
         cat = category_of(tactic)
         t = (tactic or '').strip().lower()
@@ -92,7 +92,7 @@ class MilestoneTracker:
             self.m1_recon = True
         if cat == 'advance':
             self.m2_advance = True
-        if t in ('privilege-escalation', 'credential-access') or elevated:
+        if t in ('privilege-escalation', 'credential-access') or priv_gained:
             self.m3_priv_or_cred = True
         if cat == 'impact':
             self.m1_recon = True
