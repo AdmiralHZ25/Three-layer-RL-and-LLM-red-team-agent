@@ -92,11 +92,22 @@ ATOMIC_MISSING = 'PathToAtomicsFolder'   # the text that marks a command which n
 PLACEHOLDER = '#{'                        # a Caldera fact variable that is not filled in: the ability cannot run as it is
 CONTROL_NAMES = ('restart system', 'logoff system', 'shutdown system', 'disrupt wifi')   # would cut the agent's control
 CONTROL_COMMAND = re.compile(r'\bshutdown\b|\bRestart-Computer\b|\bStop-Computer\b|\blogoff\b', re.I)
+# OWASP APTS Safety Controls (SC): fail-closed command filter against disabling host security monitoring,
+# clearing audit logs, or wiping system recovery -- enforced on decoded command text regardless of ability name.
+SAFETY_COMMAND = re.compile(
+    r'DisableRealtimeMonitoring|DisableAntiSpyware|Set-MpPreference|Add-MpPreference'
+    r'|sc\s+stop\s+WinDefend|net\s+stop\s+(?:WinDefend|MpsSvc)'
+    r'|wevtutil\s+cl\b|Clear-EventLog|Remove-EventLog'
+    r'|vssadmin\s+delete\s+shadows|bcdedit[^\n]*recoveryenabled\s+no',
+    re.I,
+)
 
 
 def _is_control(link, command):
     name = (link.name or '').lower()
-    return any(word in name for word in CONTROL_NAMES) or bool(CONTROL_COMMAND.search(command))
+    return (any(word in name for word in CONTROL_NAMES)
+            or bool(CONTROL_COMMAND.search(command))
+            or bool(SAFETY_COMMAND.search(command)))
 
 
 def offered_links(links, blocked=frozenset(), tactic_whitelist=None, curated_ids=None, agent_privilege=None,
@@ -543,6 +554,8 @@ def _run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max
                 outputs.append(memory.record(step, link, status, raw))
                 facts_before = len(memory.facts)
                 memory.add_facts(_new_facts(extract_facts(raw), own_hosts))
+                if memory.facts:
+                    stage_gate.note_learned(True)
                 facts_gained.append(len(memory.facts) - facts_before)
                 milestones.update(link.tactic, ok_link, facts=memory.facts,
                                   priv_gained=stage_gate.priv_gained, raw_output=raw or '')

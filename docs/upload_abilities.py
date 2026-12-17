@@ -41,13 +41,17 @@ def ability_to_api(ab):
     for platform, execs in (ab.get("platforms") or {}).items():
         for executor_name, ex_data in (execs or {}).items():
             cmd = (ex_data or {}).get("command", "")
+            cleanup = (ex_data or {}).get("cleanup", "")
             if cmd:
-                executors.append({
+                entry = {
                     "name": executor_name,
                     "platform": platform,
                     "command": cmd,
                     "timeout": 60,
-                })
+                }
+                if cleanup:
+                    entry["cleanup"] = [cleanup] if isinstance(cleanup, str) else list(cleanup)
+                executors.append(entry)
     return {
         "ability_id": ab["id"],
         "name": ab["name"],
@@ -114,15 +118,22 @@ def main():
     dry_run = "--dry-run" in sys.argv
     do_delete = "--delete" in sys.argv
     do_adversary = "--adversary" in sys.argv
+    yaml_path = YAML_FILE
+    if "--file" in sys.argv:
+        idx = sys.argv.index("--file")
+        if idx + 1 >= len(sys.argv):
+            print("ERROR: --file requires a path argument.")
+            sys.exit(1)
+        yaml_path = sys.argv[idx + 1]
 
     base_url = os.environ.get("CALDERA_URL", "http://192.168.56.20:8888")
     api_key = os.environ.get("CALDERA_API_KEY", "")
-    if not api_key:
+    if not api_key and not dry_run:
         print("ERROR: CALDERA_API_KEY not set. Export it before running.")
         sys.exit(1)
 
-    abilities = _load_yaml(YAML_FILE)
-    print(f"Loaded {len(abilities)} abilities from {YAML_FILE}")
+    abilities = _load_yaml(yaml_path)
+    print(f"Loaded {len(abilities)} abilities from {yaml_path}")
 
     if dry_run:
         print("\n[DRY RUN] Would upload:")

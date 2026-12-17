@@ -194,6 +194,13 @@ def relevance_score(link, terms):
     return min(hits / max(min(len(terms), 5), 1), 1.0)
 
 
+STAGE_STRATEGY = {
+    'recon': 'Strategy: prefer fast local PowerShell discovery abilities that print facts to stdout (avoid internet downloads or missing external tools).',
+    'advance': 'Strategy: prefer local PowerShell privilege/credential checks that require no external payloads or internet downloads.',
+    'impact': 'Strategy: prefer safe, reversible lab proof-of-impact abilities (e.g., marker file or read-only service check); avoid destructive actions.',
+}
+
+
 def build_choice_prompt(objective, shortlist_links, notes='', history='', plan=None, verify=False, batch_max=BATCH_MAX,
                         stage=None, privilege=None, autonomy_level=None, subgoal=None):
     lines = [ROLE, APTS_BASELINE, f'Mission objective (set by the operator): {objective}']
@@ -206,6 +213,8 @@ def build_choice_prompt(objective, shortlist_links, notes='', history='', plan=N
         ctx_parts.append(f'autonomy={autonomy_level}')
     if ctx_parts:
         lines.append('Operational context: ' + ', '.join(ctx_parts))
+    if stage and stage in STAGE_STRATEGY:
+        lines.append(STAGE_STRATEGY[stage])
     if subgoal:
         lines.append(f'Active sub-goal (derived from observations): {subgoal}')
     if plan:

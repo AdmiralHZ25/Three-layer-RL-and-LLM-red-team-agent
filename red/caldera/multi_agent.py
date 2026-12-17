@@ -12,14 +12,70 @@ The optional SharedMemoryHub (mcp_server.py) lets paths share discovered facts i
 its facts after every step, and reads the hub at the start of the next step so the LLM prompt reflects
 intelligence found by all concurrent paths.
 """
+import json
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime
 from pathlib import Path
 
 from red.caldera.agent_loop import run_agentic
+from red.caldera.apts import verify_audit_log
 from red.caldera.mcp_server import SharedMemoryHub
 from red.caldera.planner import PLAN_MAX_TOKENS, build_plan_prompt, parse_plan
 from red.caldera.stage_router import StageProgress
+
+_MILESTONE_ORDER = ('M1', 'M2', 'M3', 'M4')
+
+
+def _write_combined_summary(base: Path, summaries: list, winner, elapsed_s: float, hub: SharedMemoryHub) -> dict:
+    """Aggregate all parallel path summaries into one base/summary.json for reporting & figure6_table.py."""
+    valid = [s for s in summaries if isinstance(s, dict)]
+    mode = next((s.get('mode') for s in valid if s.get('mode')), 'parallel')
+    objective = next((s.get('objective') for s in valid if s.get('objective')), '')
+    milestones = {'M1_recon': False, 'M2_advance': False, 'M3_priv_or_cred': False, 'M4_impact': False}
+    highest_idx = -1
+    audit_checks = []
+    for i, s in enumerate(summaries):
+        if isinstance(s, dict):
+            ms = s.get('milestones') or {}
+            for k in milestones:
+                milestones[k] = milestones[k] or bool(ms.get(k))
+            hm = s.get('highest_milestone')
+            if hm in _MILESTONE_ORDER:
+                highest_idx = max(highest_idx, _MILESTONE_ORDER.index(hm))
+        step_file = base / f'path_{i}' / 'steps.jsonl'
+        if step_file.exists():
+            ok, _, _ = verify_audit_log(step_file)
+            audit_checks.append(ok)
+    win_summary = summaries[winner] if (winner is not None and isinstance(summaries[winner], dict)) else None
+    combined = {
+        'mode': f'{mode}+parallel',
+        'objective': objective,
+        'winner': winner,
+        'elapsed_s': elapsed_s,
+        'steps_sent': sum(int(s.get('steps_sent', 0)) for s in valid),
+        'batches': sum(int(s.get('batches', 0)) for s in valid),
+        'failures': sum(int(s.get('failures', 0)) for s in valid),
+        'rl_actions': sum(int(s.get('rl_actions', 0)) for s in valid),
+        'llm_actions': sum(int(s.get('llm_actions', 0)) for s in valid),
+        'llm_rejected': sum(int(s.get('llm_rejected', 0)) for s in valid),
+        'api_llm_actions': sum(int(s.get('api_llm_actions', 0)) for s in valid),
+        'api_escalations': sum(int(s.get('api_escalations', 0)) for s in valid),
+        'objective_reached': winner is not None,
+        'evidence': win_summary.get('evidence') if win_summary else None,
+        'stop': 'objective_reached' if winner is not None else '; '.join(
+            f'p{i}:{s.get("stop")}' for i, s in enumerate(summaries) if isinstance(s, dict) and s.get('stop')
+        ),
+        'milestones': milestones,
+        'highest_milestone': _MILESTONE_ORDER[highest_idx] if highest_idx >= 0 else None,
+        'milestone_score': sum(1 for v in milestones.values() if v),
+        'facts_count': hub.status()['facts_count'],
+        'hub_stopped': hub.is_stopped(),
+        'audit_all_valid': bool(audit_checks) and all(audit_checks),
+        'finished': datetime.now().isoformat(timespec='seconds'),
+    }
+    (base / 'summary.json').write_text(json.dumps(combined, indent=2, ensure_ascii=False), encoding='utf-8')
+    return combined
 
 
 def run_multi_agentic(make_client, llm, tasks, lab_hosts, base_run_dir, stop_file, max_steps,
@@ -118,5 +174,6 @@ def run_multi_agentic(make_client, llm, tasks, lab_hosts, base_run_dir, stop_fil
                 winner = i
                 hub.set_stop(winner)
                 stop_file.touch()   # the other paths stop at their next step (each step checks stop_file)
-    return {'winner': winner, 'elapsed_s': round(time.monotonic() - started, 2),
-            'summaries': summaries, 'hub': hub}
+    elapsed = round(time.monotonic() - started, 2)
+    combined = _write_combined_summary(base, summaries, winner, elapsed, hub)
+    return {'winner': winner, 'elapsed_s': elapsed, 'summaries': summaries, 'summary': combined, 'hub': hub}

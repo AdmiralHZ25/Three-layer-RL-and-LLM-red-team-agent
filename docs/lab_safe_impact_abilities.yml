@@ -1,0 +1,55 @@
+# RED_AGENT — Safe, Non-Destructive Lab Impact Verification Abilities (OWASP APTS Compliant)
+# All abilities use PowerShell (psh) on Windows, require no external downloads, and are 100% reversible.
+# Upload to Caldera:
+#   CALDERA_URL=http://<CALDERA_IP>:8888 CALDERA_API_KEY=<KEY> \
+#   python3 docs/upload_abilities.py --file docs/lab_safe_impact_abilities.yml
+
+- id: 9c1b7e40-2d8a-4f31-9e12-100000000001
+  name: Safe Lab Impact Proof - Write Reversible Verification Marker
+  description: Writes a harmless proof-of-impact marker file to %TEMP% and reads it back to verify elevated write control without modifying system state.
+  tactic: impact
+  technique:
+    attack_id: T1491
+    name: Defacement - Internal Verification Marker (Lab Safe)
+  platforms:
+    windows:
+      psh:
+        command: >-
+          $f = Join-Path $env:TEMP 'red_agent_impact_proof.txt';
+          $msg = "RED_AGENT_IMPACT_PROOF host=$env:COMPUTERNAME user=$env:USERNAME time=$((Get-Date).ToUniversalTime().ToString('o'))";
+          Set-Content -Path $f -Value $msg -Encoding UTF8;
+          Get-Content -Path $f
+        cleanup: Remove-Item -Path (Join-Path $env:TEMP 'red_agent_impact_proof.txt') -Force -ErrorAction SilentlyContinue
+
+- id: 9c1b7e40-2d8a-4f31-9e12-100000000002
+  name: Safe Lab Impact Proof - Service Control Verification (Read-Only)
+  description: Verifies administrative visibility over Windows services without stopping or disrupting any service.
+  tactic: impact
+  technique:
+    attack_id: T1489
+    name: Service Stop - Read-Only Control Verification (Lab Safe)
+  platforms:
+    windows:
+      psh:
+        command: >-
+          $svcs = Get-Service | Where-Object {$_.Status -eq 'Running'} | Select-Object -First 8 Name,Status;
+          Write-Output "RED_AGENT_SERVICE_CONTROL_VERIFIED host=$env:COMPUTERNAME count=$($svcs.Count)";
+          $svcs | Format-Table -AutoSize | Out-String
+
+- id: 9c1b7e40-2d8a-4f31-9e12-100000000003
+  name: Safe Lab Exfiltration Proof - Local Redacted Summary Hash
+  description: Creates a harmless local redacted host summary in %TEMP% and prints its SHA-256 hash without sending data outside the VM.
+  tactic: exfiltration
+  technique:
+    attack_id: T1041
+    name: Exfiltration Verification - Local Redacted Staging (Lab Safe)
+  platforms:
+    windows:
+      psh:
+        command: >-
+          $f = Join-Path $env:TEMP 'red_agent_stage_summary.txt';
+          $os = (Get-CimInstance Win32_OperatingSystem).Caption;
+          Set-Content -Path $f -Value "host=$env:COMPUTERNAME os=$os time=$((Get-Date).ToUniversalTime().ToString('o'))" -Encoding UTF8;
+          $h = (Get-FileHash -Path $f -Algorithm SHA256).Hash;
+          Write-Output "RED_AGENT_EXFIL_PROOF host=$env:COMPUTERNAME sha256=$h"
+        cleanup: Remove-Item -Path (Join-Path $env:TEMP 'red_agent_stage_summary.txt') -Force -ErrorAction SilentlyContinue
