@@ -36,6 +36,8 @@ class MultiHeadConfig:
     log_train_events: bool = False      # per-decision JSONL during training (large)
     reward_version: str = 'v1'
     mask_last_withdraw: bool = False
+    # --- target mode: 'dqn' = Bootstrapped DQN (Osband et al. 2016), 'ddqn' = Double DQN ---
+    target_mode: str = 'ddqn'
     # --- optional Rainbow components (defaults = the original behaviour, bit for bit) ----------
     n_step: int = 1                     # multi-step return length (1 = ordinary one-step transitions)
     prioritized: bool = False           # proportional prioritized experience replay
@@ -67,6 +69,8 @@ class MultiHeadConfig:
             errors.append('budget_env_ticks or max_episodes is required')
         if min(self.eval_episodes, self.checkpoint_interval) < 1:
             errors.append('eval_episodes, checkpoint_interval >= 1')
+        if self.target_mode not in ('dqn', 'ddqn'):
+            errors.append("target_mode must be 'dqn' or 'ddqn'")
         if self.reward_version not in ('v1', 'v2'):
             errors.append("reward_version must be 'v1' or 'v2'")
         if not 0 <= self.epsilon_end <= self.epsilon_start <= 1 or self.epsilon_fraction <= 0:

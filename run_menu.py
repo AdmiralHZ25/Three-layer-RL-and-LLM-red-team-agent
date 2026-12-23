@@ -66,6 +66,7 @@ MENU = """
 
   CALDERA EMULATION  (lab VM only, Caldera server must be running)
     g  Autonomous attack: RED agent picks each action itself
+    p  Stage-Pipelined Multi-Agent (Recon -> Planner -> Stage 1/2/3 + Bootstrapped DQN)
     h  Fine-tune RL from recorded Caldera experience
 
   CHECK
@@ -228,6 +229,7 @@ ACTIONS = {
     'x': custom,
     'k': lambda: caldera_check(),
     'g': lambda: caldera_run(),
+    'p': lambda: caldera_run_stage_pipelined(),
     'h': lambda: caldera_retrain(),
 }
 
@@ -771,6 +773,126 @@ def run_single_session(client, C, agent, objective, use_rl=False, rl_chooser=Non
     log(f'Log: {run_dir}')
     log('Operation closed on Caldera. Caldera can run cleanup for actions already executed.')
     return summary
+
+
+def _load_bootstrapped_dqn_agents():
+    """Load stage-specialist Bootstrapped DQN agents (pure DQN target_mode='dqn', Osband et al. 2016)."""
+    if not GENERAL_CKPT.exists():
+        print(f'Checkpoint not found: {GENERAL_CKPT.relative_to(ROOT)}. Running without RL tier.')
+        return None, 0.85, 0.8
+    try:
+        from red.agents.rl import BootstrappedDQNAgent
+        from red.caldera.choosers import read_gate_lock
+        agents = {'general': BootstrappedDQNAgent.load(GENERAL_CKPT)}
+        stage_map = {'stage1': HIERARCHICAL_CKPTS['recon'],
+                     'stage2': HIERARCHICAL_CKPTS['advance'],
+                     'stage3': HIERARCHICAL_CKPTS['impact']}
+        for stage, ckpt in stage_map.items():
+            if ckpt.exists():
+                loaded = BootstrappedDQNAgent.load(ckpt)
+                if loaded.updates > 0:
+                    agents[stage] = loaded
+        for a in agents.values():
+            a.online.eval()
+        theta, delta = read_gate_lock(GATE_LOCK) if GATE_LOCK.exists() else (0.85, 0.8)
+        print(f'Bootstrapped DQN loaded: {", ".join(sorted(agents))}. Gate: tau>={theta}, sigma<={delta}.')
+        return agents, theta, delta
+    except Exception as exc:
+        print(f'Bootstrapped DQN failed to load: {exc}. Running without RL tier.')
+        return None, 0.85, 0.8
+
+
+def run_stage_pipelined_session(client, C, agent, objective, llm_local, llm_api=None,
+                                rl_agents=None, theta=0.85, delta=0.8,
+                                stop_policy=None, num_paths=3, run_label='stage_pipelined', log=print):
+    """Non-interactive launcher for the Stage-Pipelined Multi-Agent architecture."""
+    from red.caldera.client import CalderaClient
+    from red.caldera.experience import CalderaExperienceRecorder
+    from red.caldera.stage_pipeline import run_stage_pipelined
+
+    run_root = ROOT / 'runs' / 'caldera'
+    stop_file = run_root / 'STOP'
+    if stop_file.exists():
+        stop_file.unlink()
+    run_dir = run_root / (f'{run_label}_' + datetime.now().strftime('%Y%m%d-%H%M%S'))
+    lab_hosts = tuple(C.CALDERA_LAB_HOSTS)
+    if not lab_hosts:
+        raise ValueError('CALDERA_LAB_HOSTS is empty: set allowed lab host names/IPs in the environment first')
+    C.CALDERA_PAW = agent['paw']
+    client.check_paw(C.CALDERA_PAW)
+
+    exp_rec = CalderaExperienceRecorder(max_steps=C.CALDERA_RUN_MAX_STEPS, heads=5, bootstrap_p=0.5)
+    result = run_stage_pipelined(
+        make_client=CalderaClient,
+        objective=objective,
+        paw=agent['paw'],
+        lab_hosts=lab_hosts,
+        base_run_dir=run_dir,
+        stop_file=stop_file,
+        rl_agents=rl_agents,
+        llm_local=llm_local,
+        llm_api=llm_api,
+        theta=theta,
+        delta=delta,
+        num_paths=num_paths,
+        max_steps_budget=C.CALDERA_RUN_MAX_STEPS,
+        max_seconds=C.CALDERA_RUN_MAX_SECONDS,
+        stop_policy=stop_policy,
+        curated_ids=_CURATED_IDS,
+        agent_privilege=agent.get('privilege'),
+        blocked_executors=C.CALDERA_BLOCKED_EXECUTORS,
+        ability_memory=_ability_memory(C),
+        experience_recorder=exp_rec,
+        log=log,
+    )
+    if exp_rec.transitions:
+        _merge_into_experience_pool([run_dir / 'experience.npz'], log=log)
+    s = result['summary']
+    log(f"\nStage-Pipelined run finished in {s['elapsed_s']:.1f}s  stop={s['stop']}  "
+        f"completed={s['paths_completed']}  failed={len(s['paths_failed'])}  replans={s['replans_used']}")
+    log(f"  RL={s['rl_successes']}/{s['rl_attempts']}  "
+        f"LocalLLM={s['local_llm_successes']}/{s['local_llm_attempts']}  "
+        f"API={s['api_llm_successes']}/{s['api_llm_attempts']}  "
+        f"Replay={s['replay_transitions']} transitions")
+    log(f'  Logs: {run_dir}')
+    return result
+
+
+def caldera_run_stage_pipelined():
+    """Interactive menu launcher (option p) for the Stage-Pipelined Multi-Agent architecture."""
+    from red import config as C
+    from red.caldera.client import CalderaClient, CalderaError
+    from red.caldera.mission import DEFAULT_MISSION
+    from red.caldera.scope import ScopeViolation
+    from red.llm import make_llm, make_llm_api
+
+    print('\n=== STAGE-PIPELINED MULTI-AGENT (Bootstrapped DQN -> Local LLM -> API LLM) ===')
+    if not C.CALDERA_URL or not C.CALDERA_API_KEY or not C.CALDERA_LAB_HOSTS:
+        print('Set CALDERA_URL, CALDERA_API_KEY, and CALDERA_LAB_HOSTS first. Nothing contacted.')
+        return
+    if not check_ollama():
+        print('Cancelled: Ollama or the model is not ready. Check with option o.')
+        return
+    client = CalderaClient()
+    try:
+        agent = _auto_pick_lab_agent(client, C) or _choose_agent(client)
+        if agent is None:
+            print('Cancelled. Nothing sent.')
+            return
+        objective = _ask_objective()
+        policy_in = input('Stop policy: 1 = First-Win (default), 2 = Full Coverage: ').strip() or '1'
+        stop_policy = 'full_coverage' if policy_in == '2' else 'first_win'
+        rl_agents, theta, delta = _load_bootstrapped_dqn_agents()
+        llm_local = make_llm()
+        llm_api = make_llm_api()
+        run_stage_pipelined_session(
+            client, C, agent, objective, llm_local, llm_api=llm_api,
+            rl_agents=rl_agents, theta=theta, delta=delta, stop_policy=stop_policy,
+        )
+    except (CalderaError, ScopeViolation, ValueError) as exc:
+        print(f'Stopped: {exc}')
+    except KeyboardInterrupt:
+        print('\nInterrupted.')
 
 
 def caldera_retrain():

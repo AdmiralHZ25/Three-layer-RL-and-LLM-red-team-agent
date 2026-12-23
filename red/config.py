@@ -56,3 +56,9 @@ CALDERA_RUN_MAX_SECONDS = float(os.environ.get('CALDERA_RUN_MAX_SECONDS', '1800'
 CALDERA_MAX_CONSECUTIVE_FAILURES = int(os.environ.get('CALDERA_MAX_CONSECUTIVE_FAILURES', '3'))
 # OWASP APTS Graduated Autonomy Level (L1..L4; default L3 = semi-autonomous within strict lab scope).
 RED_AUTONOMY_LEVEL = os.environ.get('RED_AUTONOMY_LEVEL', 'L3').strip().upper()
+
+# Stage-Pipelined Multi-Agent settings (Recon -> Planner -> Stage 1/2/3 Workers -> Bootstrapped DQN / Local LLM / API LLM)
+LLM_LOCAL_MIN_CONFIDENCE = float(os.environ.get('RED_LLM_LOCAL_MIN_CONFIDENCE', '0.60'))
+PIPELINE_API_MAX_RETRY = int(os.environ.get('RED_PIPELINE_API_MAX_RETRY', '3'))
+PIPELINE_MAX_REPLANS = int(os.environ.get('RED_PIPELINE_MAX_REPLANS', '2'))
+PIPELINE_STOP_POLICY = os.environ.get('RED_PIPELINE_STOP_POLICY', 'first_win').strip().lower()  # first_win | full_coverage

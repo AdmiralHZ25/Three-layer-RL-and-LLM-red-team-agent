@@ -19,6 +19,8 @@ The 'open batch' pattern (one record per link, closed with its own outcome):
 All records are stored in memory and optionally saved to a .npz file at the end.
 """
 import json
+import random
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional, Tuple
@@ -61,12 +63,44 @@ class CalderaExperienceRecorder:
         transitions = rec.transitions
     """
 
-    def __init__(self, max_steps: int, heads: int = 5):
+    def __init__(self, max_steps: int, heads: int = 5, bootstrap_p: float = 1.0, seed: int = 42):
         self.max_steps = max_steps
         self.heads = heads
+        self.bootstrap_p = float(bootstrap_p)
+        self._rng = random.Random(seed)
+        self._lock = threading.Lock()
         self._mask: Tuple[int, ...] = tuple(1 for _ in range(heads))
         self.transitions: List[Transition] = []
         self._open: List[Optional[_Pending]] = []
+
+    def draw_mask(self) -> Tuple[int, ...]:
+        """Bernoulli(bootstrap_p) mask per head (Osband et al. 2016). All-1 when bootstrap_p >= 1.0."""
+        if self.bootstrap_p >= 1.0:
+            return self._mask
+        bits = tuple(int(self._rng.random() < self.bootstrap_p) for _ in range(self.heads))
+        if not any(bits):
+            idx = self._rng.randrange(self.heads)
+            bits = tuple(1 if k == idx else 0 for k in range(self.heads))
+        return bits
+
+    def record_transition(self, feature: np.ndarray, reward: float, next_features: Optional[np.ndarray],
+                          done: bool = False, duration: int = 1, mask: Optional[Tuple[int, ...]] = None):
+        """Thread-safe direct recording of one context-aware transition (from RL or LLM expert demo)."""
+        feat = np.asarray(feature, dtype=np.float32).reshape(-1)
+        if next_features is None or len(next_features) == 0:
+            nxt = np.zeros((0, feat.shape[0]), dtype=np.float32)
+        else:
+            nxt = np.asarray(next_features, dtype=np.float32).reshape(-1, feat.shape[0])
+        with self._lock:
+            use_mask = tuple(mask) if mask is not None else self.draw_mask()
+            self.transitions.append(Transition(
+                feature=feat.copy(),
+                reward=float(reward),
+                next_features=nxt.copy(),
+                done=bool(done),
+                duration=max(int(duration), 1),
+                mask=use_mask,
+            ))
 
     # ------------------------------------------------------------------
     def _feature_for(self, link, tick: int) -> Optional[np.ndarray]:

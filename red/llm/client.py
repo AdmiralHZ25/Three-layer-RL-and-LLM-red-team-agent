@@ -18,6 +18,8 @@ class LLMResult:
     prompt_tokens: Optional[int] = None         # None when the backend does not report it
     completion_tokens: Optional[int] = None
     error: Optional[str] = None                 # short reason when ok is False
+    confidence: Optional[float] = None          # token-level confidence in [0, 1] when logprobs are available
+    logprobs: Optional[tuple] = None            # optional tuple of (token, logprob) pairs from backend
 
 
 class LLMClient:

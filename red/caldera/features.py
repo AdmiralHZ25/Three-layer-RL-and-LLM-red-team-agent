@@ -27,6 +27,10 @@ def caldera_features(tactic, tick, horizon, context=None):
       13 consecutive failure pressure (min(consecutive / 3, 1.0))
       14 candidate relevance to objective+plan (0..1)
       15 APTS risk safety score (low=1.0, medium=0.5, high=0.0)
+      16 AV/EDR block observed on target (0/1)
+      17 normalized pipeline stage (stage1=0.0, stage2=0.5, stage3=1.0)
+      18 ability historical success rate (0..1; 0.5 when unseen)
+      19 privilege mismatch penalty (1.0 if ability needs Elevated while agent is User, else 0.0)
     """
     vec = np.zeros(CALDERA_FEATURE_DIM, dtype=np.float32)
     vec[TACTIC_NAMES.index(tactic)] = 1.0
@@ -41,4 +45,10 @@ def caldera_features(tactic, tick, horizon, context=None):
         vec[base + 6] = min(max(float(context.get('relevance', 0.0)), 0.0), 1.0)
         risk = context.get('risk', 'medium')
         vec[base + 7] = 1.0 if risk == 'low' else (0.0 if risk == 'high' else 0.5)
+        vec[base + 8] = 1.0 if context.get('av_blocked') else 0.0
+        if 'stage_norm' in context:
+            vec[base + 9] = min(max(float(context['stage_norm']), 0.0), 1.0)
+        if 'ability_success_rate' in context:
+            vec[base + 10] = min(max(float(context['ability_success_rate']), 0.0), 1.0)
+        vec[base + 11] = 1.0 if context.get('priv_mismatch') else 0.0
     return vec

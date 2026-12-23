@@ -43,6 +43,20 @@ def _masked_q(net, next_feats, next_mask):
     return q
 
 
+def multihead_bootstrapped_dqn_targets(target, rewards, next_feats, next_mask, dones, durations, gamma):
+    """Per-head Bootstrapped DQN targets [B, K] (Osband et al., NeurIPS 2016).
+
+    Each head k evaluates its own temporally consistent target network directly:
+        y_k = r + gamma**Delta * (1 - done) * max_{a' in Legal(s')} Q_{k, target}(s', a')
+    Padding (-inf) can never be selected; terminal/empty next states bootstrap to 0.
+    """
+    q_tg = _masked_q(target, next_feats, next_mask)               # [B, W, K], -inf at padding
+    boot = q_tg.max(dim=1).values                                 # [B, K]
+    valid = (next_mask.any(dim=1) & ~dones).unsqueeze(1)          # [B, 1]
+    boot = torch.where(valid, boot, torch.zeros_like(boot))
+    return rewards.unsqueeze(1) + (gamma ** durations).unsqueeze(1) * boot
+
+
 def multihead_double_dqn_targets(online, target, rewards, next_feats, next_mask, dones, durations, gamma):
     """Per-head Double-DQN targets [B, K]. Padding can never be selected."""
     q_on = _masked_q(online, next_feats, next_mask)
@@ -52,6 +66,16 @@ def multihead_double_dqn_targets(online, target, rewards, next_feats, next_mask,
     valid = (next_mask.any(dim=1) & ~dones).unsqueeze(1)          # [B, 1]
     boot = torch.where(valid, boot, torch.zeros_like(boot))
     return rewards.unsqueeze(1) + (gamma ** durations).unsqueeze(1) * boot
+
+
+def compute_multihead_targets(online, target, rewards, next_feats, next_mask, dones, durations, gamma,
+                              target_mode='ddqn'):
+    """Dispatch between pure Bootstrapped DQN ('dqn') and Double DQN ('ddqn')."""
+    if target_mode == 'dqn':
+        return multihead_bootstrapped_dqn_targets(target, rewards, next_feats, next_mask, dones, durations, gamma)
+    if target_mode == 'ddqn':
+        return multihead_double_dqn_targets(online, target, rewards, next_feats, next_mask, dones, durations, gamma)
+    raise ValueError(f"unknown target_mode: {target_mode!r}; expected 'dqn' or 'ddqn'")
 
 
 def _select_index(scores, epsilon, rng, legal_mask=None):
@@ -95,12 +119,18 @@ class MultiHeadDDQNAgent:
         x = torch.as_tensor(np.asarray(features, dtype=np.float32)).reshape(-1, self.feature_dim)
         return self.online(x)
 
-    def act(self, features, epsilon=0.0, rng=None, legal_mask=None):
-        """Index of the candidate chosen by the MAIN head (epsilon-random over legal ones)."""
+    def act(self, features, epsilon=0.0, rng=None, legal_mask=None, head=None):
+        """Index of the candidate chosen by ``head`` (default: MAIN head; epsilon-random over legal ones)."""
         q = self.q_matrix(features)
         if q.shape[0] == 0:
             return None
-        return _select_index(q[:, self.cfg.main_head], epsilon, rng or self.rng, legal_mask)
+        use_head = self.cfg.main_head if head is None else int(head)
+        return _select_index(q[:, use_head], epsilon, rng or self.rng, legal_mask)
+
+    def sample_head(self, rng=None):
+        """Sample one head uniformly at episode start (Thompson Sampling exploration, Osband et al. 2016)."""
+        r = rng or self.rng
+        return int(r.randrange(self.cfg.heads))
 
     # ---- learning -------------------------------------------------------------------------
     def draw_mask(self):
@@ -141,8 +171,8 @@ class MultiHeadDDQNAgent:
                 batch = self.replay.sample(cfg.batch_size)
         feats, rewards, nxt, mask, dones, durations, bmask = collate(batch)
         with torch.no_grad():
-            y = multihead_double_dqn_targets(self.online, self.target, rewards, nxt, mask, dones,
-                                             durations, cfg.gamma)
+            y = compute_multihead_targets(self.online, self.target, rewards, nxt, mask, dones,
+                                          durations, cfg.gamma, target_mode=cfg.target_mode)
         q = self.online(feats)                                    # [B, K]
         loss = None
         for k in range(cfg.heads):
@@ -228,3 +258,41 @@ class MultiHeadDDQNAgent:
         agent.target_syncs = int(ck['target_syncs'])
         agent.checkpoint_extra = json.loads(ck['extra_json'])
         return agent
+
+
+class BootstrappedDQNAgent(MultiHeadDDQNAgent):
+    """Pure Bootstrapped DQN agent (Osband et al., NeurIPS 2016; target_mode='dqn').
+
+    Uses K independent output heads trained on Bernoulli(p)-masked replay subsets with each head's own
+    target network (no Double-DQN online-selection cross-over). Supports both episode-level Thompson
+    sampling (``sample_head``) and multi-head Confidence Gate evaluation (``decide``).
+    """
+
+    def __init__(self, cfg: MultiHeadConfig):
+        if cfg.target_mode != 'dqn':
+            cfg = MultiHeadConfig(**{**cfg.to_dict(), 'target_mode': 'dqn'})
+        super().__init__(cfg)
+
+    def decide(self, features, gate, legal_mask=None):
+        """Evaluate K-head Q-values through a ConfidenceGate -> dict with action, tau, sigma, q_mean, passed."""
+        qm = self.q_matrix(features).detach().cpu().numpy().astype(np.float64)
+        if qm.shape[0] == 0:
+            return {'action': None, 'tau': 0.0, 'sigma': float('inf'), 'q_mean': 0.0, 'passed': False}
+        if legal_mask is not None:
+            mask = np.asarray(legal_mask, dtype=bool)
+            if not bool(mask.any()):
+                return {'action': None, 'tau': 0.0, 'sigma': float('inf'), 'q_mean': 0.0, 'passed': False}
+            qm = np.where(mask[:, None], qm, -np.inf)
+        d = gate.decide(qm, self.cfg.main_head)
+        pick = d['action']
+        d['q_mean'] = float(np.mean(qm[pick, :]))
+        return d
+
+    @classmethod
+    def load(cls, path, cfg=None):
+        """Load any compatible multi-head checkpoint into pure Bootstrapped DQN mode (target_mode='dqn')."""
+        base = MultiHeadDDQNAgent.load(path, cfg=cfg)
+        if base.cfg.target_mode != 'dqn':
+            base.cfg = MultiHeadConfig(**{**base.cfg.to_dict(), 'target_mode': 'dqn'})
+        base.__class__ = cls
+        return base

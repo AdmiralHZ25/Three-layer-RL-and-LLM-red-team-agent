@@ -67,12 +67,13 @@ def _mean_val_loss(agent: MultiHeadDDQNAgent, transitions: list) -> Optional[flo
         return None
     import torch
     from torch import nn
-    from red.agents.rl import multihead_double_dqn_targets
+    from red.agents.rl import compute_multihead_targets
     from red.agents.transition import collate
     with torch.no_grad():
         feats, rewards, nxt, mask, dones, durations, bmask = collate(transitions)
-        y = multihead_double_dqn_targets(agent.online, agent.target, rewards, nxt, mask, dones,
-                                         durations, agent.cfg.gamma)
+        mode = getattr(agent.cfg, 'target_mode', 'ddqn')
+        y = compute_multihead_targets(agent.online, agent.target, rewards, nxt, mask, dones,
+                                      durations, agent.cfg.gamma, target_mode=mode)
         q = agent.online(feats)
         losses = [nn.functional.smooth_l1_loss(q[bmask[:, k], k], y[bmask[:, k], k])
                   for k in range(agent.cfg.heads) if bool(bmask[:, k].any())]
