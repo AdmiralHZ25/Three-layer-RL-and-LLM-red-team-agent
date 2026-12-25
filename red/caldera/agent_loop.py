@@ -41,7 +41,7 @@ from pathlib import Path
 
 from red import config as _cfg
 from red.caldera.action_scope import PARTITION_TACTICS, forbidden_reason
-from red.caldera.apts import AuditChain, normalize_autonomy_level, risk_tier
+from red.caldera.audit import AuditChain, risk_tier
 from red.caldera.facts import extract_facts
 from red.caldera.mapping import tactic_class
 from red.caldera.memory import RunMemory
@@ -92,7 +92,7 @@ ATOMIC_MISSING = 'PathToAtomicsFolder'   # the text that marks a command which n
 PLACEHOLDER = '#{'                        # a Caldera fact variable that is not filled in: the ability cannot run as it is
 CONTROL_NAMES = ('restart system', 'logoff system', 'shutdown system', 'disrupt wifi')   # would cut the agent's control
 CONTROL_COMMAND = re.compile(r'\bshutdown\b|\bRestart-Computer\b|\bStop-Computer\b|\blogoff\b', re.I)
-# OWASP APTS Safety Controls (SC): fail-closed command filter against disabling host security monitoring,
+# Fail-closed safety command filter against disabling host security monitoring,
 # clearing audit logs, or wiping system recovery -- enforced on decoded command text regardless of ability name.
 SAFETY_COMMAND = re.compile(
     r'DisableRealtimeMonitoring|DisableAntiSpyware|Set-MpPreference|Add-MpPreference'
@@ -289,7 +289,6 @@ def _run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max
         mode = 'rl+llm+api' if llm_api is not None else 'rl+llm'
     else:
         mode = 'llm+api' if llm_api is not None else 'llm'
-    autonomy_level = normalize_autonomy_level(getattr(_cfg, 'RED_AUTONOMY_LEVEL', 'L3'))
     audit_chain = AuditChain()
     milestones = MilestoneTracker()
     blocked_counts = Counter()
@@ -423,7 +422,7 @@ def _run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max
             subgoal_line = f'{subgoal.name}: {subgoal.directive}'
             choice_prompt = build_choice_prompt(
                 objective, short, notes, history, plan, verify=verifying, batch_max=llm_budget,
-                stage=active, privilege=agent_privilege, autonomy_level=autonomy_level, subgoal=subgoal_line,
+                stage=active, privilege=agent_privilege, subgoal=subgoal_line,
             )
             escalated_stuck = False
             if rl_pick is None:
@@ -483,7 +482,7 @@ def _run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max
                 api_kind, api_value, api_reply, api_err = _ask_choice(
                     llm_api,
                     build_choice_prompt(objective, short, notes, history, plan, verify=verifying, batch_max=1,
-                                        stage=active, privilege=agent_privilege, autonomy_level=autonomy_level),
+                                        stage=active, privilege=agent_privilege),
                     len(short), max_n=1,
                 )
                 if api_kind == 'indices' and api_value:
@@ -657,11 +656,7 @@ def _run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max
     summary['milestones'] = m_sum['flags']
     summary['highest_milestone'] = m_sum['highest']
     summary['milestone_score'] = m_sum['score']
-    summary['apts'] = {
-        'autonomy_level': autonomy_level,
-        'audit_head_hash': audit_chain.head,
-        'blocked_counts': dict(blocked_counts),
-        'api_escalations': summary['api_escalations'],
-    }
+    summary['audit_head_hash'] = audit_chain.head
+    summary['blocked_counts'] = dict(blocked_counts)
     _finish(run_dir, summary)
     return summary

@@ -1,4 +1,4 @@
-"""Offline tests for the OWASP APTS baseline + 3-layer RL/On-Prem/API LLM integration."""
+"""Offline tests for audit chaining, tactic risk tiers, and 3-layer RL/On-Prem/API LLM integration."""
 import json
 import tempfile
 import unittest
@@ -10,7 +10,7 @@ import torch
 
 from red.caldera.ability_memory import outcome_ok
 from red.caldera.agent_loop import offered_links, run_agentic
-from red.caldera.apts import APTS_BASELINE, AuditChain, risk_tier, verify_audit_log
+from red.caldera.audit import AuditChain, risk_tier, verify_audit_log
 from red.caldera.choosers import MultiRlChooser
 from red.caldera.models import PotentialLink
 from red.caldera.planner import build_choice_prompt, build_done_prompt, build_plan_prompt
@@ -27,17 +27,15 @@ class _StubRlAgent:
         return torch.tensor(self._q[:len(feats)], dtype=torch.float32)
 
 
-class AptsBaselineAndAuditTests(unittest.TestCase):
-    def test_apts_baseline_is_injected_into_all_planner_prompts(self):
+class AuditAndRiskTests(unittest.TestCase):
+    def test_planner_prompts_include_context_and_risk_without_apts_branding(self):
         link = _link('A', name='Hostname Discovery', tactic='discovery')
         p_plan = build_plan_prompt('find host', lab_hosts=('LAB-1',))
-        p_choice = build_choice_prompt('find host', [link], stage='recon', privilege='User', autonomy_level='L3')
+        p_choice = build_choice_prompt('find host', [link], stage='recon', privilege='User')
         p_done = build_done_prompt('find host', 'Host Name: LAB-1')
         for prompt in (p_plan, p_choice, p_done):
-            self.assertIn('OWASP APTS', prompt)
-            self.assertIn('[SE Scope]', prompt)
-            self.assertIn('[MR Anti-Injection]', prompt)
-        self.assertIn('stage=recon, agent_privilege=User, autonomy=L3', p_choice)
+            self.assertNotIn('APTS', prompt)
+        self.assertIn('stage=recon, agent_privilege=User', p_choice)
         self.assertIn('risk=low', p_choice)
 
     def test_risk_tier_classification(self):
@@ -58,7 +56,6 @@ class AptsBaselineAndAuditTests(unittest.TestCase):
             self.assertTrue(ok, detail)
             self.assertEqual(n, 2)
 
-            # Tamper with step 1 status
             rows[0]['status'] = '1'
             p.write_text('\n'.join(json.dumps(r) for r in rows) + '\n', encoding='utf-8')
             ok2, _, detail2 = verify_audit_log(p)
@@ -101,7 +98,7 @@ class MultiStepObjectiveAndEscalationTests(unittest.TestCase):
             ok, n, detail = verify_audit_log(run_dir / 'steps.jsonl')
             self.assertTrue(ok, detail)
             self.assertEqual(n, 2)
-            self.assertEqual(summary['apts']['audit_head_hash'],
+            self.assertEqual(summary['audit_head_hash'],
                              json.loads((run_dir / 'steps.jsonl').read_text(encoding='utf-8').splitlines()[-1])['entry_hash'])
 
     def test_layer3_api_llm_takes_over_after_two_consecutive_failures(self):
@@ -128,7 +125,7 @@ class MultiStepObjectiveAndEscalationTests(unittest.TestCase):
 
         def api_responder(prompt):
             api_calls.append(prompt)
-            return 'ACTION: 0'   # after FAIL1 & FAIL2 masked out, WIN is index 0
+            return 'ACTION: 0'
 
         with tempfile.TemporaryDirectory() as tmp:
             summary = run_agentic(
@@ -145,7 +142,6 @@ class MultiStepObjectiveAndEscalationTests(unittest.TestCase):
 
 class ScaleInvariantRlGateTests(unittest.TestCase):
     def test_high_q_agreeing_specialist_passes_via_relative_spread(self):
-        # Mirrors hierarchical_stage1_ep500.pt: Q ~ 125, raw sigma ~ 6.4 (> 0.8), sigma_rel ~ 0.05 (<= 0.25)
         qm = [
             [70.0, 62.0, 72.0, 69.0, 78.0],
             [125.0, 112.0, 128.0, 124.0, 134.0],
@@ -180,7 +176,6 @@ class ScaleInvariantRlGateTests(unittest.TestCase):
         psh_link = PotentialLink('p1', 'P1', name='Enum Accounts', tactic='discovery', executor='psh', target='lab-vm-1')
         kept = offered_links([cmd_link, psh_link], blocked_executors=('cmd',))
         self.assertEqual([l.ability_id for l in kept], ['P1'])
-        # Fallback when only cmd exists
         kept_only_cmd = offered_links([cmd_link], blocked_executors=('cmd',))
         self.assertEqual([l.ability_id for l in kept_only_cmd], ['C1'])
 

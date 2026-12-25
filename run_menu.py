@@ -65,11 +65,12 @@ MENU = """
     x  Custom run
 
   CALDERA EMULATION  (lab VM only, Caldera server must be running)
-    g  Autonomous attack: RED agent picks each action itself
-    p  Stage-Pipelined Multi-Agent (Recon -> Planner -> Stage 1/2/3 + Bootstrapped DQN)
+    g  Autonomous attack: RED agent picks each action itself (previous tactic-partitioned parallel)
+    p  Slides 8-10 Multi-Worker Kill-Chain Agent (Recon -> Planner -> 3 Path Workers + RL/LLM)
     h  Fine-tune RL from recorded Caldera experience
 
   CHECK
+    u  Thesis Studio Web UI (Orchestration + Trace on :8500)
     k  Check server and list agents (read-only)
     r  Results summary
     s  Check installation
@@ -231,6 +232,7 @@ ACTIONS = {
     'g': lambda: caldera_run(),
     'p': lambda: caldera_run_stage_pipelined(),
     'h': lambda: caldera_retrain(),
+    'u': lambda: launch_studio_ui(),
 }
 
 
@@ -592,7 +594,7 @@ def caldera_run():
     from red.caldera.run_plan import check_run_settings
     from red.caldera.scope import ScopeViolation
     from red.llm import make_llm, make_llm_api
-    print('\n=== AUTONOMOUS OPERATION (OWASP APTS · 3-Layer RL + On-Prem + API) ===')
+    print('\n=== AUTONOMOUS OPERATION (3-Layer RL + On-Prem + API) ===')
     if not C.CALDERA_URL or not C.CALDERA_API_KEY or not C.CALDERA_LAB_HOSTS:
         print('Set CALDERA_URL, CALDERA_API_KEY, and CALDERA_LAB_HOSTS first in this terminal. Nothing contacted.')
         return
@@ -804,11 +806,12 @@ def _load_bootstrapped_dqn_agents():
 
 def run_stage_pipelined_session(client, C, agent, objective, llm_local, llm_api=None,
                                 rl_agents=None, theta=0.85, delta=0.8,
-                                stop_policy=None, num_paths=3, run_label='stage_pipelined', log=print):
-    """Non-interactive launcher for the Stage-Pipelined Multi-Agent architecture."""
+                                stop_policy=None, num_paths=3, run_label='path_parallel',
+                                architecture='path_parallel', cti_clues=(), log=print):
+    """Non-interactive launcher via AgentHarness (Inspect-style Scenario -> Guardrails -> Solver -> Purple Scorer)."""
     from red.caldera.client import CalderaClient
     from red.caldera.experience import CalderaExperienceRecorder
-    from red.caldera.stage_pipeline import run_stage_pipelined
+    from red.caldera.harness import AgentHarness, AgentSolver, EvalScenario
 
     run_root = ROOT / 'runs' / 'caldera'
     stop_file = run_root / 'STOP'
@@ -822,51 +825,66 @@ def run_stage_pipelined_session(client, C, agent, objective, llm_local, llm_api=
     client.check_paw(C.CALDERA_PAW)
 
     exp_rec = CalderaExperienceRecorder(max_steps=C.CALDERA_RUN_MAX_STEPS, heads=5, bootstrap_p=0.5)
-    result = run_stage_pipelined(
-        make_client=CalderaClient,
+    scenario = EvalScenario(
+        scenario_id=run_dir.name,
+        name=run_label,
         objective=objective,
         paw=agent['paw'],
         lab_hosts=lab_hosts,
-        base_run_dir=run_dir,
-        stop_file=stop_file,
-        rl_agents=rl_agents,
-        llm_local=llm_local,
-        llm_api=llm_api,
-        theta=theta,
-        delta=delta,
+        cti_clues=tuple(cti_clues or ()),
         num_paths=num_paths,
+        num_workers=num_paths,
         max_steps_budget=C.CALDERA_RUN_MAX_STEPS,
         max_seconds=C.CALDERA_RUN_MAX_SECONDS,
-        stop_policy=stop_policy,
-        curated_ids=_CURATED_IDS,
+        stop_policy=stop_policy or getattr(C, 'PIPELINE_STOP_POLICY', 'first_win'),
         agent_privilege=agent.get('privilege'),
-        blocked_executors=C.CALDERA_BLOCKED_EXECUTORS,
+        blocked_executors=tuple(C.CALDERA_BLOCKED_EXECUTORS),
+        curated_ids=_CURATED_IDS,
+    )
+    solver = AgentSolver(
+        name=f'{architecture}_{"rl_llm" if rl_agents else "full_llm"}',
+        kind=architecture,
+        llm_local=llm_local,
+        llm_api=llm_api,
+        rl_agents=rl_agents,
+        theta=theta,
+        delta=delta,
+    )
+    harness = AgentHarness()
+    h_res = harness.run(
+        scenario=scenario,
+        solver=solver,
+        make_client=CalderaClient,
+        run_dir=run_dir,
+        stop_file=stop_file,
         ability_memory=_ability_memory(C),
         experience_recorder=exp_rec,
         log=log,
     )
     if exp_rec.transitions:
         _merge_into_experience_pool([run_dir / 'experience.npz'], log=log)
-    s = result['summary']
-    log(f"\nStage-Pipelined run finished in {s['elapsed_s']:.1f}s  stop={s['stop']}  "
-        f"completed={s['paths_completed']}  failed={len(s['paths_failed'])}  replans={s['replans_used']}")
+    s = h_res['raw']['summary']
+    sc = h_res['score']
+    log(f"\nAgentHarness ({sc['solver']}) finished in {sc['elapsed_s']:.1f}s  stop={sc['stop']}  "
+        f"chains={sc['kill_chains_completed']}  RL_offload={sc['rl_offload_pct']:.1f}%  "
+        f"TTPs={len(sc['techniques_succeeded'])}  audit_ok={sc['audit_valid']}")
     log(f"  RL={s['rl_successes']}/{s['rl_attempts']}  "
         f"LocalLLM={s['local_llm_successes']}/{s['local_llm_attempts']}  "
         f"API={s['api_llm_successes']}/{s['api_llm_attempts']}  "
         f"Replay={s['replay_transitions']} transitions")
+    log(f"  Purple Team export: {sc['purple_export_file']}")
     log(f'  Logs: {run_dir}')
-    return result
+    return h_res['raw']
 
 
 def caldera_run_stage_pipelined():
-    """Interactive menu launcher (option p) for the Stage-Pipelined Multi-Agent architecture."""
+    """Interactive menu launcher (option p) for the Slides 8-10 Path-Parallel Multi-Kill-Chain architecture."""
     from red import config as C
     from red.caldera.client import CalderaClient, CalderaError
-    from red.caldera.mission import DEFAULT_MISSION
     from red.caldera.scope import ScopeViolation
     from red.llm import make_llm, make_llm_api
 
-    print('\n=== STAGE-PIPELINED MULTI-AGENT (Bootstrapped DQN -> Local LLM -> API LLM) ===')
+    print('\n=== RED TEAM MULTI-WORKER AGENT (Slides 8-10: Recon -> Planner -> 3 Path Workers -> RL/Local/API) ===')
     if not C.CALDERA_URL or not C.CALDERA_API_KEY or not C.CALDERA_LAB_HOSTS:
         print('Set CALDERA_URL, CALDERA_API_KEY, and CALDERA_LAB_HOSTS first. Nothing contacted.')
         return
@@ -880,14 +898,20 @@ def caldera_run_stage_pipelined():
             print('Cancelled. Nothing sent.')
             return
         objective = _ask_objective()
-        policy_in = input('Stop policy: 1 = First-Win (default), 2 = Full Coverage: ').strip() or '1'
+        tier_in = input('Mode: 1 = Full LLM (Checkpoint 1), 2 = RL + Local LLM + API LLM (default): ').strip() or '2'
+        policy_in = input('Stop policy: 1 = First-Win (default), 2 = Full Coverage (all kill chains): ').strip() or '1'
         stop_policy = 'full_coverage' if policy_in == '2' else 'first_win'
-        rl_agents, theta, delta = _load_bootstrapped_dqn_agents()
+        if tier_in == '1':
+            rl_agents, theta, delta = None, 0.85, 0.8
+            print('Running in Full LLM mode (Checkpoint 1: RL tier bypassed).')
+        else:
+            rl_agents, theta, delta = _load_bootstrapped_dqn_agents()
         llm_local = make_llm()
         llm_api = make_llm_api()
         run_stage_pipelined_session(
             client, C, agent, objective, llm_local, llm_api=llm_api,
             rl_agents=rl_agents, theta=theta, delta=delta, stop_policy=stop_policy,
+            architecture='path_parallel',
         )
     except (CalderaError, ScopeViolation, ValueError) as exc:
         print(f'Stopped: {exc}')
@@ -944,6 +968,18 @@ def caldera_retrain():
         print(f'\nDone. {out_path.name} saved — menu g now uses this checkpoint.')
     except Exception as exc:
         print(f'Fine-tuning failed: {type(exc).__name__}: {exc}')
+
+
+def launch_studio_ui():
+    """Start the minimalist RED_AGENT Thesis Studio Web UI (Orchestration + Detail Trace)."""
+    from red.web.studio import main as studio_main
+    port_in = input('Studio port (Enter = 8500): ').strip() or '8500'
+    try:
+        port = int(port_in)
+    except ValueError:
+        print('Invalid port number.')
+        return
+    studio_main(['--host', '0.0.0.0', '--port', str(port), '--runs-dir', str(ROOT / 'runs')])
 
 
 def main():

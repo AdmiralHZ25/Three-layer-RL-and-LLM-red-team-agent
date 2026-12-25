@@ -26,7 +26,7 @@ def caldera_features(tactic, tick, horizon, context=None):
       12 advance_done (0/1)
       13 consecutive failure pressure (min(consecutive / 3, 1.0))
       14 candidate relevance to objective+plan (0..1)
-      15 APTS risk safety score (low=1.0, medium=0.5, high=0.0)
+      15 tactic risk safety score (low=1.0, medium=0.5, high=0.0)
       16 AV/EDR block observed on target (0/1)
       17 normalized pipeline stage (stage1=0.0, stage2=0.5, stage3=1.0)
       18 ability historical success rate (0..1; 0.5 when unseen)

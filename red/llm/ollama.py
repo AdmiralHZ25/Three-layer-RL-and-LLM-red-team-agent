@@ -43,6 +43,33 @@ def parse_ollama_logprobs(raw_logprobs):
     return tuple(pairs), min(max(float(conf), 0.0), 1.0)
 
 
+def decision_token_confidence(logprobs, fallback_conf=None):
+    """Confidence computed specifically from numeric choice token(s) in an ``ACTION: <N>`` reply.
+
+    Averaging over formatting tokens ('ACTION', ':') inflates confidence because boilerplate tokens
+    routinely have probability ~0.99 even when the model is torn between candidate 0 and 1. Isolating
+    digit-bearing tokens gives a sharper uncertainty signal; falls back to ``fallback_conf`` when no
+    digit token logprob is present.
+    """
+    if not logprobs:
+        return fallback_conf
+    digit_lps = []
+    for tok, lp in logprobs:
+        s = str(tok or '').strip()
+        if s and any(ch.isdigit() for ch in s):
+            try:
+                lp_f = float(lp)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(lp_f) and lp_f <= 0.0:
+                digit_lps.append(lp_f)
+    if not digit_lps:
+        return fallback_conf
+    # Use the final numeric choice token(s) in case an earlier line echoed a number
+    tail = digit_lps[-2:] if len(digit_lps) > 2 else digit_lps
+    return min(max(float(math.exp(sum(tail) / len(tail))), 0.0), 1.0)
+
+
 class OllamaClient(LLMClient):
     def __init__(self, model='qwen3', base_url='http://127.0.0.1:11434', timeout=30.0,
                  temperature=0.0, options=None, transport=None, no_think=False, num_ctx=16384,

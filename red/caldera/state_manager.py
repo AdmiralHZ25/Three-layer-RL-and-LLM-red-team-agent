@@ -18,7 +18,7 @@ from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 import numpy as np
 
 from red.caldera.ability_memory import AbilityMemory, family_key, is_timeout_status, outcome_ok
-from red.caldera.apts import risk_tier
+from red.caldera.audit import risk_tier
 from red.caldera.facts import extract_facts
 from red.caldera.features import CALDERA_FEATURE_DIM, caldera_features
 from red.caldera.mapping import tactic_class
@@ -114,6 +114,8 @@ class EnvironmentStateManager:
         self.error_log: List[ErrorRecord] = []
         self.history_lines: List[str] = []
         self.accumulated_outputs: List[str] = []
+        # Per-path isolated outputs so each worker verifies only its own evidence
+        self._path_outputs: Dict[str, List[str]] = {}
 
         # Per-ability outcome stats for real RL feature slot 18
         self._ability_stats: Dict[str, Tuple[int, int]] = {}  # ability_id -> (ok_count, fail_count)
@@ -144,6 +146,11 @@ class EnvironmentStateManager:
                 'error_count': len(self.error_log),
                 'milestones': self.milestones.summary(),
             }
+
+    def path_evidence_text(self, path_id: str) -> str:
+        """Return raw target outputs collected specifically by ``path_id`` (isolated from sibling workers)."""
+        with self._lock:
+            return '\n---\n'.join(self._path_outputs.get(path_id, ()))
 
     def add_seed_facts(self, facts: Iterable[Tuple[str, str]], path_idx: int = 0) -> None:
         with self._lock:
@@ -278,20 +285,25 @@ class EnvironmentStateManager:
                 f'facts={len(self.facts)}'
             )
             combined_evidence = '\n---\n'.join(self.accumulated_outputs[-6:])
+            path_evidence = '\n---\n'.join(self._path_outputs.get(path_id, ())[-6:])
 
         error_block = ''
         if step_errs:
+            from red.caldera.harness import sanitize_untrusted_output
             lines = [f'Previous failed attempts on this step ({DATA_LABEL}) — DO NOT repeat them:']
             for e in step_errs:
+                safe_ex, _ = sanitize_untrusted_output(e.excerpt or '')
                 lines.append(
                     f'  - [{e.source}] {e.ability_name or e.ability_id} -> status={e.status} '
-                    f'({e.reason}): {e.excerpt or "no output"}'
+                    f'({e.reason}): {safe_ex or "no output"}'
                 )
             error_block = '\n'.join(lines)
 
         history_block = ''
         if recent_hist:
-            history_block = f'Recent execution history ({DATA_LABEL}):\n' + '\n'.join(recent_hist)
+            from red.caldera.harness import sanitize_untrusted_output
+            safe_hist = [sanitize_untrusted_output(h)[0] for h in recent_hist]
+            history_block = f'Recent execution history ({DATA_LABEL}):\n' + '\n'.join(safe_hist)
 
         return {
             'status_line': status_line,
@@ -299,6 +311,7 @@ class EnvironmentStateManager:
             'error_block': error_block,
             'history': history_block,
             'combined_evidence': combined_evidence,
+            'path_evidence': path_evidence,
         }
 
     # ------------------------------------------------------------------
@@ -322,6 +335,9 @@ class EnvironmentStateManager:
         stage_completed: bool = False,
         objective_proven: bool = False,
         done: bool = False,
+        worker_id: str = '',
+        started_at: Optional[str] = None,
+        finished_at: Optional[str] = None,
     ) -> ObservationVerdict:
         """Parse raw Windows Victim output, update Shared State, evaluate step success/fail, and log replay."""
         raw = raw_output or ''
@@ -419,6 +435,10 @@ class EnvironmentStateManager:
                 if raw.strip():
                     self.accumulated_outputs.append(raw[:1000])
                     self.accumulated_outputs = self.accumulated_outputs[-8:]
+                    p_outs = self._path_outputs.setdefault(path_id, [])
+                    p_outs.append(raw[:1000])
+                    if len(p_outs) > 8:
+                        del p_outs[:-8]
 
             self.milestones.update(
                 getattr(link, 'tactic', ''), exec_ok,

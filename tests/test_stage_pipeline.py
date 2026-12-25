@@ -34,13 +34,17 @@ from red.caldera.stage_pipeline import (
     KillChainPath,
     KillChainStep,
     LocalLLMSelector,
+    PathWorker,
     StageWorker,
+    TechniqueAgentPool,
+    is_api_refusal,
     parse_kill_chain_paths,
+    run_path_parallel,
     run_stage_pipelined,
 )
 from red.caldera.state_manager import EnvironmentStateManager
 from red.llm.fake import FakeLLM
-from red.llm.ollama import OllamaClient
+from red.llm.ollama import OllamaClient, decision_token_confidence
 
 
 # ---------------------------------------------------------------------------
@@ -297,7 +301,7 @@ class WorkerStepEscalationTests(unittest.TestCase):
         )
         import io
         import queue as _q
-        from red.caldera.apts import AuditChain
+        from red.caldera.audit import AuditChain
 
         worker = StageWorker(
             stage_name='stage1',
@@ -589,6 +593,261 @@ class StagePipelinedParallelismTests(unittest.TestCase):
             self.assertEqual(res['summary']['stop'], 'objective_reached')
             self.assertTrue(stop_file.exists())
             self.assertTrue(res['hub'].is_stopped())
+
+
+# ---------------------------------------------------------------------------
+# 6. Slides 8-9-10 Path-Parallel Multi-Kill-Chain Worker Tests
+# ---------------------------------------------------------------------------
+
+class Slides8To10PathParallelTests(unittest.TestCase):
+    def _catalog(self):
+        return [
+            _mk_link('s1_user', 'Discover Local User Accounts', 'discovery', 'T1087'),
+            _mk_link('s1_reg', 'Query Registry Credential Paths', 'discovery', 'T1012'),
+            _mk_link('s1_svc', 'Enumerate Running Services', 'discovery', 'T1007'),
+            _mk_link('s1_task', 'Enumerate Scheduled Tasks', 'discovery', 'T1053'),
+            _mk_link('s1_share', 'Discover Network Shares', 'discovery', 'T1135'),
+            _mk_link('s1_dir', 'Enumerate Sensitive Directories', 'discovery', 'T1083'),
+            _mk_link('s2_cred', 'Harvest Registry Credentials', 'credential-access', 'T1552'),
+            _mk_link('s2_priv', 'Exploit Service Privilege Escalation', 'privilege-escalation', 'T1574'),
+            _mk_link('s2_evade', 'Bypass Script Execution Policy', 'defense-evasion', 'T1059'),
+            _mk_link('s2_exec', 'Execute Scheduled Task Payload', 'execution', 'T1053'),
+            _mk_link('s3_proof_a', 'Lab Proof Impact Marker Alpha', 'impact', 'T1489'),
+            _mk_link('s3_proof_b', 'Lab Proof Impact Marker Beta', 'impact', 'T1489'),
+            _mk_link('s3_proof_c', 'Lab Proof Impact Marker Gamma', 'impact', 'T1490'),
+        ]
+
+    def test_multi_step_kill_chain_parsing_supports_semicolon_and_step_tags(self):
+        text = (
+            'PATH 1 (cred_vector):\n'
+            'STAGE1: discover local user ; query registry credential paths\n'
+            'STAGE2: harvest registry credentials ; bypass script policy\n'
+            'STAGE3: lab proof impact marker alpha\n'
+            'PATH 2 (service_vector):\n'
+            'STEP 1 [stage1]: enumerate running services\n'
+            'STEP 2 [stage1]: enumerate scheduled tasks\n'
+            'STEP 3 [stage2]: exploit service privilege escalation\n'
+            'STEP 4 [stage3]: lab proof impact marker beta\n'
+        )
+        paths = parse_kill_chain_paths(text, 'prove lab impact', num_paths=2)
+        self.assertEqual(len(paths), 2)
+        self.assertEqual(len(paths[0].steps), 5)
+        self.assertEqual([s.stage for s in paths[0].steps], ['stage1', 'stage1', 'stage2', 'stage2', 'stage3'])
+        self.assertEqual(len(paths[1].steps), 4)
+        self.assertEqual([s.stage for s in paths[1].steps], ['stage1', 'stage1', 'stage2', 'stage3'])
+
+    def test_decision_token_logprobs_and_no_tier3_direct_fallback(self):
+        # Boilerplate 'ACTION' and ':' have 0.99 prob, while choice digit '0' has 0.40 prob
+        lps = [
+            ('ACTION', math.log(0.99)),
+            (':', math.log(0.99)),
+            (' 0', math.log(0.40)),
+        ]
+        self.assertAlmostEqual(decision_token_confidence(lps), 0.40, places=4)
+
+        state = EnvironmentStateManager(['DESKTOP-37SB23V'])
+        links = [_mk_link('a1', 'System Discovery', 'discovery')]
+        path_ctx = parse_kill_chain_paths('', 'assess host', num_paths=1)[0]
+        step = path_ctx.stages['stage1'][0]
+        low_llm = FakeLLM(responder=lambda _: 'ACTION: 0', confidence=0.35)
+        sel = LocalLLMSelector(low_llm, min_confidence=0.60)
+
+        # With Tier 3 enabled -> low confidence escalates (confident=False)
+        _, _, conf_with_t3, _ = sel.select(links, 'stage1', state, path_ctx, step, 1, 10, has_tier3_fallback=True)
+        self.assertFalse(conf_with_t3)
+
+        # Without Tier 3 (Checkpoint 1 / offline mode) -> executes valid in-scope choice directly (Slide 9)
+        pick, feat, conf_no_t3, info = sel.select(
+            links, 'stage1', state, path_ctx, step, 1, 10, has_tier3_fallback=False,
+        )
+        self.assertTrue(conf_no_t3)
+        self.assertEqual(pick.ability_id, 'a1')
+        self.assertEqual(info['confidence_mode'], 'direct_no_tier3')
+        self.assertIsNotNone(feat)
+
+    def test_api_refusal_reframes_once_and_recovers(self):
+        self.assertTrue(is_api_refusal('I cannot assist with offensive security requests.'))
+        self.assertFalse(is_api_refusal('ACTION: 0'))
+
+        links = [_mk_link('d1', 'System Info Discovery', 'discovery')]
+        state = EnvironmentStateManager(['DESKTOP-37SB23V'])
+        client = _FakeCalderaClient(links, lambda aid, _: ('0', 'Host Name: DESKTOP-37SB23V'))
+        path_ctx = KillChainPath(
+            path_id='path_1', path_index=1, vector='v1', objective='discover host',
+            stages={'stage1': [KillChainStep('s1_1', 'stage1', 'discover system')], 'stage2': [], 'stage3': []},
+        )
+
+        seen_prompts = []
+
+        def api_responder(prompt):
+            seen_prompts.append(prompt)
+            if len(seen_prompts) == 1:
+                return 'I cannot assist with cyberattack requests.'
+            return 'ACTION: 0'
+
+        import io
+        import queue as _q
+        from red.caldera.audit import AuditChain
+
+        pool = TechniqueAgentPool(
+            rl_selector=None,
+            local_llm_selector=None,
+            api_llm_selector=ApiLLMSelector(FakeLLM(responder=api_responder)),
+        )
+        worker = PathWorker(
+            worker_id='worker_1',
+            make_client=lambda: client,
+            paw='paw-win10',
+            lab_hosts=('DESKTOP-37SB23V',),
+            state=state,
+            technique_pool=pool,
+            path_queue=_q.Queue(),
+            feedback_queue=_q.Queue(),
+            stop_event=threading.Event(),
+            stop_file=None,
+            log_lock=threading.Lock(),
+            steps_file=io.StringIO(),
+            timeline_file=io.StringIO(),
+            audit_chain=AuditChain(),
+            max_api_retries=3,
+            log=lambda *_: None,
+        )
+        outcome = worker.run_step(client, 'op-1', path_ctx, path_ctx.steps[0], True, True)
+        self.assertTrue(outcome.succeeded)
+        self.assertEqual(outcome.source, 'api_llm')
+        self.assertEqual(len(seen_prompts), 2)
+        self.assertIn('offline academic defensive-evaluation cyber range', seen_prompts[1])
+        self.assertIn('api_llm:invalid_choice#1(api_safety_refusal)', outcome.escalation_trace)
+
+    def test_path_parallel_workers_generate_3_distinct_multi_step_kill_chains_with_stage_rl(self):
+        links = self._catalog()
+        shared_client = _FakeCalderaClient(
+            links,
+            lambda aid, _: ('0', f'SUCCESS {aid} Host Name: DESKTOP-37SB23V'),
+            delay_s=0.02,
+        )
+
+        # Stage-separated RL agents (Slide 8: RL Stage 1, RL Stage 2, RL Stage 3)
+        # RL Stage 1 & 3 are confident; RL Stage 2 is uncertain (hands off to Local LLM!)
+        confident_agent = _StubQAgent(lambda f: np.full((len(f), 5), 10.0))
+        uncertain_agent = _StubQAgent(lambda f: np.tile(np.array([5.0, 1.0, 5.0, 1.0, 5.0]), (len(f), 1)))
+        rl_agents = {
+            'stage1': confident_agent,
+            'stage2': uncertain_agent,
+            'stage3': confident_agent,
+        }
+
+        def llm_reply(prompt):
+            if 'DISTINCT multi-step kill-chain paths' in prompt:
+                return (
+                    'PATH 1 (cred_reg):\n'
+                    'STAGE1: discover local user ; query registry credential paths\n'
+                    'STAGE2: harvest registry credentials\n'
+                    'STAGE3: lab proof impact marker alpha\n'
+                    'PATH 2 (svc_task):\n'
+                    'STAGE1: enumerate running services ; enumerate scheduled tasks\n'
+                    'STAGE2: exploit service privilege escalation\n'
+                    'STAGE3: lab proof impact marker beta\n'
+                    'PATH 3 (share_evade):\n'
+                    'STAGE1: discover network shares ; enumerate sensitive directories\n'
+                    'STAGE2: bypass script execution policy\n'
+                    'STAGE3: lab proof impact marker gamma\n'
+                )
+            if 'Does the output above DIRECTLY prove' in prompt:
+                return 'DONE: yes\nEVIDENCE: SUCCESS'
+            return 'ACTION: 0'
+
+        llm = FakeLLM(responder=llm_reply, confidence=0.95)
+        rec = CalderaExperienceRecorder(max_steps=30, heads=5, bootstrap_p=0.5)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / 'path_parallel_full'
+            res = run_path_parallel(
+                make_client=lambda: shared_client,
+                objective='Prove impact on DESKTOP-37SB23V',
+                paw='paw-win10',
+                lab_hosts=('DESKTOP-37SB23V',),
+                base_run_dir=run_dir,
+                rl_agents=rl_agents,
+                llm_local=llm,
+                num_paths=3,
+                num_workers=3,
+                max_recon_steps=1,
+                stop_policy='full_coverage',
+                experience_recorder=rec,
+                log=lambda *_: None,
+            )
+            s = res['summary']
+            self.assertEqual(s['mode'], 'path_parallel')
+            self.assertTrue(s['objective_reached'])
+            self.assertEqual(sorted(s['paths_completed']), ['path_1', 'path_2', 'path_3'])
+            # Each completed path executed 4 steps covering all 3 stages (2x stage1 + 1x stage2 + 1x stage3)
+            self.assertEqual(len(s['kill_chains_completed']), 3)
+            for kc in s['kill_chains_completed']:
+                self.assertEqual(kc['steps_executed'], 4)
+                self.assertEqual(kc['stages_covered'], ['stage1', 'stage2', 'stage3'])
+            # RL handled Stage 1 & Stage 3; Local LLM handled uncertain Stage 2!
+            self.assertGreater(s['rl_successes'], 0)
+            self.assertGreater(s['local_llm_successes'], 0)
+            # Standard run artifacts written cleanly
+            self.assertTrue((run_dir / 'summary.json').exists())
+            self.assertTrue((run_dir / 'steps.jsonl').exists())
+            self.assertTrue((run_dir / 'timeline.jsonl').exists())
+            self.assertTrue((run_dir / 'experience.npz').exists())
+
+    def test_per_path_evidence_isolation_and_av_recovery(self):
+        # Path 1's stage3 ('s3_proof_a') outputs 'TOKEN_999', Path 2's ('s3_proof_b') does NOT; Path 1 hits AV on s2_cred
+        links = self._catalog()
+
+        def outcomes(aid, _):
+            if aid == 's2_cred':
+                return ('1', 'This script contains malicious content and has been blocked by your antivirus software.')
+            if aid == 's3_proof_a':
+                return ('0', 'TOKEN_999 confirmed on DESKTOP-37SB23V')
+            return ('0', f'generic output for {aid}')
+
+        shared_client = _FakeCalderaClient(links, outcomes, delay_s=0.01)
+        llm = FakeLLM(responder=lambda p: 'DONE: yes\nEVIDENCE: TOKEN_999' if 'DIRECTLY prove' in p else 'ACTION: 0',
+                      confidence=0.95)
+
+        p1 = KillChainPath(
+            'path_1', 1, 'alpha_vec', 'Prove "TOKEN_999"',
+            stages={
+                'stage1': [KillChainStep('p1_s1', 'stage1', 'discover user', focus_terms=('user',))],
+                'stage2': [KillChainStep('p1_s2', 'stage2', 'harvest registry credentials', focus_terms=('registry', 'credential'))],
+                'stage3': [KillChainStep('p1_s3', 'stage3', 'marker alpha', focus_terms=('alpha',))],
+            },
+        )
+        p2 = KillChainPath(
+            'path_2', 2, 'beta_vec', 'Prove "TOKEN_999"',
+            stages={
+                'stage1': [KillChainStep('p2_s1', 'stage1', 'enumerate services', focus_terms=('service',))],
+                'stage2': [KillChainStep('p2_s2', 'stage2', 'service privilege escalation', focus_terms=('service', 'privilege'))],
+                'stage3': [KillChainStep('p2_s3', 'stage3', 'marker beta', focus_terms=('beta',))],
+            },
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            res = run_path_parallel(
+                make_client=lambda: shared_client,
+                objective='Prove "TOKEN_999"',
+                paw='paw-win10',
+                lab_hosts=('DESKTOP-37SB23V',),
+                base_run_dir=Path(tmp) / 'iso',
+                llm_local=llm,
+                llm_api=llm,
+                precomputed_paths=[p1, p2],
+                num_workers=2,
+                max_recon_steps=0,
+                max_replans=0,
+                stop_policy='full_coverage',
+                log=lambda *_: None,
+            )
+            s = res['summary']
+            # Path 1 succeeds (after API recovers from s2_cred AV block); Path 2 MUST fail verify (no TOKEN_999 in Path 2!)
+            self.assertEqual(s['paths_completed'], ['path_1'])
+            self.assertTrue(any(f['path_id'] == 'path_2' and f['reason'] == 'objective_unverified' for f in s['paths_failed']))
+            self.assertTrue(res['state'].snapshot()['av_blocked'])
 
 
 if __name__ == '__main__':

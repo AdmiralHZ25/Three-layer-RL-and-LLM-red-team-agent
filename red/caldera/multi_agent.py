@@ -19,7 +19,7 @@ from datetime import datetime
 from pathlib import Path
 
 from red.caldera.agent_loop import run_agentic
-from red.caldera.apts import verify_audit_log
+from red.caldera.audit import verify_audit_log
 from red.caldera.mcp_server import SharedMemoryHub
 from red.caldera.planner import PLAN_MAX_TOKENS, build_plan_prompt, parse_plan
 from red.caldera.stage_router import StageProgress

@@ -1,0 +1,660 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RED_AGENT · Thesis Studio</title>
+  <style>
+    :root {
+      --bg: #0c0e14;
+      --surface: #131620;
+      --border: #232838;
+      --border-soft: #1b2030;
+      --fg: #e7ebf3;
+      --muted: #8b95ad;
+      --primary: #6366f1;
+      --primary-fg: #ffffff;
+      --ok: #22c55e;
+      --rl: #10b981;
+      --local: #38bdf8;
+      --api: #a855f7;
+      --warn: #f59e0b;
+      --err: #ef4444;
+    }
+    html.light {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --border: #e2e8f0;
+      --border-soft: #eef2f6;
+      --fg: #0f172a;
+      --muted: #64748b;
+      --primary: #4f46e5;
+      --primary-fg: #ffffff;
+      --ok: #16a34a;
+      --rl: #059669;
+      --local: #0284c7;
+      --api: #9333ea;
+      --warn: #d97706;
+      --err: #dc2626;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+      font-size: 14px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+    }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    header {
+      border-bottom: 1px solid var(--border);
+      padding: 12px 22px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: var(--bg);
+      position: sticky;
+      top: 0;
+      z-index: 10;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 14px; }
+    .dot { width: 9px; height: 9px; border-radius: 999px; display: inline-block; flex-shrink: 0; }
+    .muted { color: var(--muted); }
+    .pill-switch {
+      display: inline-flex;
+      padding: 3px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      gap: 2px;
+    }
+    .pill-switch button {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      padding: 5px 16px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .pill-switch button.active {
+      background: var(--bg);
+      color: var(--fg);
+    }
+    .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; }
+    select, button.ctrl {
+      background: transparent;
+      color: var(--fg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 10px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    select option { background: var(--surface); color: var(--fg); }
+    button.btn-primary {
+      background: var(--primary);
+      color: var(--primary-fg);
+      border: 1px solid var(--primary);
+      border-radius: 8px;
+      padding: 6px 13px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    button.btn-danger {
+      background: transparent;
+      color: var(--err);
+      border: 1px solid var(--err);
+      border-radius: 8px;
+      padding: 6px 10px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    main { max-width: 1120px; margin: 0 auto; padding: 24px 20px; }
+    .hidden { display: none !important; }
+
+    /* View 1: Minimal Orchestration Canvas */
+    .canvas-wrap {
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      background-color: var(--surface);
+      background-image: radial-gradient(var(--border) 1px, transparent 1px);
+      background-size: 20px 20px;
+      padding: 24px;
+      overflow-x: auto;
+    }
+    .canvas-svg { width: 100%; min-width: 660px; height: auto; display: block; }
+    .g-node { cursor: pointer; transition: opacity 140ms ease; }
+    .g-node:hover { opacity: 0.88; }
+    @keyframes softPulse {
+      0%, 100% { stroke-opacity: 1; stroke-width: 2.4px; }
+      50% { stroke-opacity: 0.25; stroke-width: 5px; }
+    }
+    .is-active .node-box { animation: softPulse 1.15s ease-in-out infinite; }
+    .quiet-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-top: 16px;
+      padding: 0 4px;
+      font-size: 12px;
+    }
+    .link-btn {
+      background: none;
+      border: none;
+      color: var(--primary);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      padding: 0;
+    }
+
+    /* View 2: Minimal Detail Trace */
+    .trace-layout {
+      display: grid;
+      grid-template-columns: 5fr 7fr;
+      gap: 24px;
+    }
+    @media (max-width: 860px) {
+      .trace-layout { grid-template-columns: 1fr; }
+    }
+    .trace-rail {
+      border-right: 1px solid var(--border);
+      padding-right: 18px;
+    }
+    @media (max-width: 860px) {
+      .trace-rail { border-right: none; padding-right: 0; border-bottom: 1px solid var(--border); padding-bottom: 16px; }
+    }
+    .rail-head {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12px;
+      padding-bottom: 10px;
+      margin-bottom: 8px;
+      border-bottom: 1px solid var(--border);
+    }
+    .span-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .span-row:hover { background: var(--surface); }
+    .span-row.active { background: var(--surface); font-weight: 600; }
+    .span-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .span-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    .insp-head {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .insp-title { font-size: 16px; font-weight: 600; margin: 0; }
+    .insp-sub { font-size: 12px; color: var(--muted); margin: 4px 0 0; }
+    .status-chip {
+      font-size: 12px;
+      font-weight: 500;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+    .sub-tabs {
+      display: flex;
+      gap: 20px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 16px;
+    }
+    .sub-tabs button {
+      background: none;
+      border: none;
+      border-bottom: 2px solid transparent;
+      color: var(--muted);
+      padding: 0 0 8px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .sub-tabs button.active {
+      color: var(--fg);
+      border-bottom-color: var(--primary);
+    }
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .metric-card {
+      background: var(--surface);
+      border: 1px solid var(--border-soft);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 12px;
+    }
+    .metric-val { font-size: 14px; font-weight: 600; margin-top: 4px; }
+    pre.box {
+      background: var(--surface);
+      border: 1px solid var(--border-soft);
+      border-radius: 10px;
+      padding: 14px;
+      font-size: 12px;
+      white-space: pre-wrap;
+      overflow-x: auto;
+      margin: 0;
+    }
+    .empty-state {
+      text-align: center;
+      padding: 64px 20px;
+      color: var(--muted);
+      border: 1px dashed var(--border);
+      border-radius: 16px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span class="dot" style="background: var(--primary);"></span>
+      <span>RED_AGENT</span>
+      <span class="muted" style="font-weight: 400;">/ Thesis Studio</span>
+    </div>
+
+    <div class="pill-switch" role="tablist">
+      <button id="tab-orch" class="active" onclick="setView('orch')">Orchestration</button>
+      <button id="tab-trace" onclick="setView('trace')">Trace</button>
+    </div>
+
+    <div class="controls">
+      <select id="run-select" onchange="loadSelectedRun()" class="mono" aria-label="Select Run"></select>
+      <button id="btn-play" class="btn-primary" onclick="toggleReplay()">▶ Replay</button>
+      <button class="ctrl" onclick="refreshRuns()" title="Refresh runs">↻</button>
+      <button class="ctrl" onclick="toggleTheme()" title="Toggle theme">◐</button>
+      <button class="btn-danger" onclick="triggerStop()" title="Create runs/caldera/STOP">STOP</button>
+    </div>
+  </header>
+
+  <main>
+    <div id="empty-box" class="empty-state hidden">
+      No runs found in <span class="mono">runs/</span> yet. Run <span class="mono">python run_menu.py</span> (option <span class="mono">p</span>) or <span class="mono">python tests/test_harness.py</span>, then click ↻.
+    </div>
+
+    <!-- VIEW 1: ORCHESTRATION GRAPH -->
+    <section id="view-orch">
+      <div class="canvas-wrap">
+        <svg viewBox="0 0 820 420" class="canvas-svg" role="img" aria-label="Multi-Agent Orchestration Graph">
+          <defs>
+            <marker id="arr" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+              <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="var(--muted)" />
+            </marker>
+            <marker id="arr-warn" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+              <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="var(--warn)" />
+            </marker>
+          </defs>
+
+          <!-- Smooth Bezier Edges -->
+          <path d="M 410 66 C 410 86, 410 86, 410 104" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#arr)" />
+          <path d="M 355 156 C 355 186, 175 174, 175 206" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#arr)" />
+          <path d="M 410 156 C 410 182, 410 182, 410 206" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#arr)" />
+          <path d="M 465 156 C 465 186, 645 174, 645 206" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#arr)" />
+
+          <!-- Feedback Loop -->
+          <path d="M 95 236 C 28 236, 28 132, 308 132" fill="none" stroke="var(--warn)" stroke-width="1.4" stroke-dasharray="4,4" marker-end="url(#arr-warn)" />
+          <text id="lbl-replan" x="44" y="122" fill="var(--warn)" font-size="12">Re-plan (0)</text>
+
+          <!-- Worker -> Pool -->
+          <path d="M 175 266 C 175 294, 210 298, 250 320" fill="none" stroke="var(--muted)" stroke-width="1.3" stroke-dasharray="3,4" marker-end="url(#arr)" />
+          <path d="M 410 266 C 410 292, 410 296, 410 320" fill="none" stroke="var(--muted)" stroke-width="1.3" stroke-dasharray="3,4" marker-end="url(#arr)" />
+          <path d="M 645 266 C 645 294, 610 298, 570 320" fill="none" stroke="var(--muted)" stroke-width="1.3" stroke-dasharray="3,4" marker-end="url(#arr)" />
+
+          <!-- Recon -->
+          <g id="n-recon" class="g-node" onclick="inspectNode('recon')">
+            <rect class="node-box" x="320" y="16" width="180" height="50" rx="12" fill="var(--bg)" stroke="var(--border)" stroke-width="1.5" />
+            <circle cx="342" cy="41" r="4.5" fill="var(--ok)" />
+            <text x="356" y="37" fill="var(--fg)" font-size="13" font-weight="600">Recon</text>
+            <text id="sub-recon" x="356" y="54" fill="var(--muted)" font-size="12">0 steps · 0 facts</text>
+          </g>
+
+          <!-- Planner -->
+          <g id="n-planner" class="g-node" onclick="inspectNode('planner')">
+            <rect class="node-box" x="305" y="106" width="210" height="50" rx="12" fill="var(--bg)" stroke="var(--primary)" stroke-width="1.8" />
+            <circle cx="327" cy="131" r="4.5" fill="var(--primary)" />
+            <text x="341" y="127" fill="var(--fg)" font-size="13" font-weight="600">Planner LLM</text>
+            <text id="sub-planner" x="341" y="144" fill="var(--muted)" font-size="12">3 paths</text>
+          </g>
+
+          <!-- Workers 1..3 -->
+          <g id="n-w0" class="g-node" onclick="inspectNode('w0')">
+            <rect class="node-box" x="95" y="208" width="160" height="58" rx="12" fill="var(--bg)" stroke="var(--border)" stroke-width="1.5" />
+            <circle id="dot-w0" cx="115" cy="228" r="4.5" fill="var(--ok)" />
+            <text id="name-w0" x="128" y="232" fill="var(--fg)" font-size="13" font-weight="600">Worker 1</text>
+            <text id="sub-w0" x="112" y="252" fill="var(--muted)" font-size="12">—</text>
+          </g>
+          <g id="n-w1" class="g-node" onclick="inspectNode('w1')">
+            <rect class="node-box" x="330" y="208" width="160" height="58" rx="12" fill="var(--bg)" stroke="var(--border)" stroke-width="1.5" />
+            <circle id="dot-w1" cx="350" cy="228" r="4.5" fill="var(--ok)" />
+            <text id="name-w1" x="363" y="232" fill="var(--fg)" font-size="13" font-weight="600">Worker 2</text>
+            <text id="sub-w1" x="347" y="252" fill="var(--muted)" font-size="12">—</text>
+          </g>
+          <g id="n-w2" class="g-node" onclick="inspectNode('w2')">
+            <rect class="node-box" x="565" y="208" width="160" height="58" rx="12" fill="var(--bg)" stroke="var(--border)" stroke-width="1.5" />
+            <circle id="dot-w2" cx="585" cy="228" r="4.5" fill="var(--ok)" />
+            <text id="name-w2" x="598" y="232" fill="var(--fg)" font-size="13" font-weight="600">Worker 3</text>
+            <text id="sub-w2" x="582" y="252" fill="var(--muted)" font-size="12">—</text>
+          </g>
+
+          <!-- Shared Technique Pool -->
+          <g id="n-pool" class="g-node" onclick="inspectNode('pool')">
+            <rect class="node-box" x="108" y="322" width="604" height="76" rx="16" fill="var(--bg)" stroke="var(--border)" stroke-width="1.5" stroke-dasharray="5,5" />
+            <text id="sub-pool" x="410" y="344" text-anchor="middle" fill="var(--muted)" font-size="12">Technique Agent Pool</text>
+            <rect x="132" y="356" width="102" height="30" rx="8" fill="var(--surface)" stroke="var(--rl)" stroke-width="1.3" />
+            <text x="183" y="375" text-anchor="middle" fill="var(--fg)" font-size="12">RL Stage 1</text>
+            <rect x="246" y="356" width="102" height="30" rx="8" fill="var(--surface)" stroke="var(--rl)" stroke-width="1.3" />
+            <text x="297" y="375" text-anchor="middle" fill="var(--fg)" font-size="12">RL Stage 2</text>
+            <rect x="360" y="356" width="102" height="30" rx="8" fill="var(--surface)" stroke="var(--rl)" stroke-width="1.3" />
+            <text x="411" y="375" text-anchor="middle" fill="var(--fg)" font-size="12">RL Stage 3</text>
+            <rect x="474" y="356" width="106" height="30" rx="8" fill="var(--surface)" stroke="var(--local)" stroke-width="1.3" />
+            <text id="lbl-local" x="527" y="375" text-anchor="middle" fill="var(--fg)" font-size="12">Local LLM</text>
+            <rect x="592" y="356" width="96" height="30" rx="8" fill="var(--surface)" stroke="var(--api)" stroke-width="1.3" />
+            <text id="lbl-api" x="640" y="375" text-anchor="middle" fill="var(--fg)" font-size="12">API LLM</text>
+          </g>
+        </svg>
+      </div>
+
+      <div class="quiet-bar">
+        <div style="display:flex; align-items:center; gap:8px; min-width:0;">
+          <strong id="bar-title">Planner LLM</strong>
+          <span class="muted">·</span>
+          <span id="bar-desc" class="muted">Select a run to inspect live orchestration.</span>
+        </div>
+        <div style="display:flex; align-items:center; gap:16px;" class="mono muted">
+          <span id="bar-chains">0 chains</span>
+          <span id="bar-rl" style="color: var(--rl);">0.0% RL</span>
+          <span id="bar-time">0.000s</span>
+          <button class="link-btn" onclick="setView('trace')">Inspect trace →</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 2: DETAIL TRACE -->
+    <section id="view-trace" class="hidden">
+      <div class="trace-layout">
+        <div class="trace-rail">
+          <div class="rail-head">
+            <strong style="color: var(--fg);">Execution Steps</strong>
+            <span id="rail-meta" class="mono muted">—</span>
+          </div>
+          <div id="span-list"></div>
+        </div>
+
+        <div>
+          <div class="insp-head">
+            <div>
+              <h2 id="insp-title" class="insp-title">—</h2>
+              <p id="insp-sub" class="insp-sub mono">—</p>
+            </div>
+            <span id="insp-chip" class="status-chip">—</span>
+          </div>
+
+          <div class="sub-tabs">
+            <button id="sub-overview" class="active" onclick="setSubTab('overview')">Overview</button>
+            <button id="sub-input" onclick="setSubTab('input')">Input</button>
+            <button id="sub-output" onclick="setSubTab('output')">Output</button>
+          </div>
+
+          <div id="sub-body"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    let RUNS = [];
+    let CURRENT = null;
+    let ACTIVE_SPAN = null;
+    let SUB_TAB = 'overview';
+    let REPLAY_TIMER = null;
+
+    function tierColor(t) {
+      if (t === 'rl') return 'var(--rl)';
+      if (t === 'local') return 'var(--local)';
+      if (t === 'api') return 'var(--api)';
+      if (t === 'fixed') return 'var(--ok)';
+      return 'var(--primary)';
+    }
+
+    function setView(v) {
+      document.getElementById('view-orch').classList.toggle('hidden', v !== 'orch');
+      document.getElementById('view-trace').classList.toggle('hidden', v !== 'trace');
+      document.getElementById('tab-orch').classList.toggle('active', v === 'orch');
+      document.getElementById('tab-trace').classList.toggle('active', v === 'trace');
+    }
+
+    function setSubTab(t) {
+      SUB_TAB = t;
+      ['overview', 'input', 'output'].forEach(k => {
+        document.getElementById('sub-' + k).classList.toggle('active', k === t);
+      });
+      renderInspector();
+    }
+
+    function toggleTheme() {
+      document.documentElement.classList.toggle('light');
+    }
+
+    async function refreshRuns() {
+      const res = await fetch('/api/runs');
+      const data = await res.json();
+      RUNS = data.runs || [];
+      const sel = document.getElementById('run-select');
+      const prev = sel.value;
+      sel.innerHTML = '';
+      if (!RUNS.length) {
+        document.getElementById('empty-box').classList.remove('hidden');
+        document.getElementById('view-orch').classList.add('hidden');
+        document.getElementById('view-trace').classList.add('hidden');
+        return;
+      }
+      document.getElementById('empty-box').classList.add('hidden');
+      setView(document.getElementById('tab-trace').classList.contains('active') ? 'trace' : 'orch');
+      RUNS.forEach(r => {
+        const opt = document.createElement('option');
+        opt.value = r.run_id;
+        opt.textContent = `${r.name} · ${r.kill_chains_completed} chains · ${r.elapsed_s}s (${r.rl_offload_pct}% RL)`;
+        sel.appendChild(opt);
+      });
+      if (prev && RUNS.some(r => r.run_id === prev)) sel.value = prev;
+      await loadSelectedRun();
+    }
+
+    async function loadSelectedRun() {
+      const id = document.getElementById('run-select').value;
+      if (!id) return;
+      const res = await fetch('/api/runs/' + encodeURIComponent(id));
+      if (!res.ok) return;
+      CURRENT = await res.json();
+      ACTIVE_SPAN = (CURRENT.spans && CURRENT.spans.length > 0) ? CURRENT.spans[0].id : null;
+      renderOrchestration();
+      renderTrace();
+    }
+
+    function renderOrchestration() {
+      if (!CURRENT) return;
+      const o = CURRENT.orchestration;
+      const m = CURRENT.meta;
+
+      document.getElementById('sub-recon').textContent = `${o.recon.steps_sent} steps · ${o.recon.facts_count} facts`;
+      const kbTxt = o.planner.kb_eligible != null ? ` · KB ${o.planner.kb_eligible}` : '';
+      document.getElementById('sub-planner').textContent = `${o.planner.paths_total} paths${kbTxt}`;
+      document.getElementById('lbl-replan').textContent = `Re-plan (${o.planner.replans_used})`;
+
+      for (let i = 0; i < 3; i++) {
+        const w = o.workers[i];
+        const nameEl = document.getElementById('name-w' + i);
+        const subEl = document.getElementById('sub-w' + i);
+        const dotEl = document.getElementById('dot-w' + i);
+        if (w) {
+          nameEl.textContent = w.label;
+          subEl.textContent = `${w.total_executions} execs · ${w.tiers_label}`;
+          dotEl.setAttribute('fill', w.status === 'completed' ? 'var(--ok)' : (w.status === 'failed' ? 'var(--err)' : 'var(--muted)'));
+        } else {
+          nameEl.textContent = `Worker ${i + 1}`;
+          subEl.textContent = 'Idle';
+          dotEl.setAttribute('fill', 'var(--muted)');
+        }
+      }
+
+      document.getElementById('sub-pool').textContent =
+        `Technique Pool · RL ${o.pool.rl_successes}/${o.pool.rl_attempts} · Local ${o.pool.local_llm_successes} · API ${o.pool.api_llm_successes}`;
+      document.getElementById('bar-chains').textContent = `${m.kill_chains_completed} chains`;
+      document.getElementById('bar-rl').textContent = `${m.rl_offload_pct}% RL`;
+      document.getElementById('bar-time').textContent = `${m.elapsed_s}s`;
+      inspectNode('planner');
+    }
+
+    function inspectNode(key) {
+      if (!CURRENT) return;
+      const o = CURRENT.orchestration;
+      const titleEl = document.getElementById('bar-title');
+      const descEl = document.getElementById('bar-desc');
+      if (key === 'recon') {
+        titleEl.textContent = 'Recon Agent';
+        descEl.textContent = `Steps sent: ${o.recon.steps_sent}, facts collected: ${o.recon.facts_count}, stop: ${o.recon.stop}.`;
+      } else if (key === 'planner') {
+        titleEl.textContent = 'Planner LLM';
+        const kbInfo = o.planner.kb_eligible != null ? ` Grounded KB: ${o.planner.kb_eligible} eligible (${o.planner.kb_filtered} filtered).` : '';
+        descEl.textContent = `Total paths: ${o.planner.paths_total}, completed: ${o.planner.paths_completed}, replans: ${o.planner.replans_used}.${kbInfo}`;
+      } else if (key === 'pool') {
+        titleEl.textContent = 'Technique Agent Pool';
+        descEl.textContent = `Total executions: ${o.pool.total_executions} — RL ${o.pool.rl_successes} (${o.pool.rl_offload_pct}%), Local LLM ${o.pool.local_llm_successes}, API LLM ${o.pool.api_llm_successes}.`;
+      } else if (key.startsWith('w')) {
+        const idx = Number(key.slice(1));
+        const w = o.workers[idx];
+        titleEl.textContent = w ? w.label : `Worker ${idx + 1}`;
+        descEl.textContent = w
+          ? `Status: ${w.status} · Paths completed: ${w.paths_completed}/${w.paths_processed} · Execs: ${w.total_executions} (${w.tiers_label}).`
+          : 'No worker activity recorded in this run.';
+      }
+    }
+
+    function renderTrace() {
+      if (!CURRENT) return;
+      const list = document.getElementById('span-list');
+      list.innerHTML = '';
+      document.getElementById('rail-meta').textContent = `${CURRENT.meta.total_executions} execs · ${CURRENT.meta.elapsed_s}s`;
+
+      (CURRENT.spans || []).forEach(s => {
+        const row = document.createElement('div');
+        row.className = 'span-row' + (s.id === ACTIVE_SPAN ? ' active' : '');
+        row.style.paddingLeft = (10 + (s.indent || 0) * 16) + 'px';
+        row.onclick = () => { ACTIVE_SPAN = s.id; renderTrace(); };
+        row.innerHTML = `
+          <div class="span-left">
+            <span class="dot" style="background: ${s.ok ? tierColor(s.tier) : 'var(--err)'};"></span>
+            <span class="span-name">${escapeHtml(s.name)}</span>
+          </div>
+          <span class="mono muted">${escapeHtml(s.duration_label || '')}</span>
+        `;
+        list.appendChild(row);
+      });
+      renderInspector();
+    }
+
+    function renderInspector() {
+      if (!CURRENT || !CURRENT.spans || !CURRENT.spans.length) return;
+      const s = CURRENT.spans.find(x => x.id === ACTIVE_SPAN) || CURRENT.spans[0];
+      document.getElementById('insp-title').textContent = s.name;
+      document.getElementById('insp-sub').textContent = s.sub;
+      const chip = document.getElementById('insp-chip');
+      chip.textContent = s.status;
+      chip.style.color = s.ok ? 'var(--ok)' : 'var(--err)';
+
+      const body = document.getElementById('sub-body');
+      if (SUB_TAB === 'overview') {
+        const cards = (s.metrics || []).map(([k, v]) => `
+          <div class="metric-card">
+            <div class="muted">${escapeHtml(k)}</div>
+            <div class="metric-val mono">${escapeHtml(String(v))}</div>
+          </div>
+        `).join('');
+        body.innerHTML = `<div class="metrics-grid">${cards}</div><pre class="box">${escapeHtml(s.overview || '')}</pre>`;
+      } else if (SUB_TAB === 'input') {
+        body.innerHTML = `<pre class="box mono">${escapeHtml(s.input || '')}</pre>`;
+      } else {
+        body.innerHTML = `<pre class="box mono">${escapeHtml(s.output || '')}</pre>`;
+      }
+    }
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+
+    function clearActiveNodes() {
+      ['recon', 'planner', 'w0', 'w1', 'w2', 'pool'].forEach(k => {
+        document.getElementById('n-' + k)?.classList.remove('is-active');
+      });
+    }
+
+    function toggleReplay() {
+      const btn = document.getElementById('btn-play');
+      if (REPLAY_TIMER) {
+        clearTimeout(REPLAY_TIMER);
+        REPLAY_TIMER = null;
+        clearActiveNodes();
+        btn.textContent = '▶ Replay';
+        return;
+      }
+      setView('orch');
+      btn.textContent = '■ Stop';
+      const seq = [
+        { ids: ['recon'], focus: 'recon' },
+        { ids: ['planner'], focus: 'planner' },
+        { ids: ['w0', 'w1', 'w2', 'pool'], focus: 'pool' },
+        { ids: [], focus: 'w0' },
+      ];
+      let i = 0;
+      function step() {
+        clearActiveNodes();
+        seq[i].ids.forEach(id => document.getElementById('n-' + id)?.classList.add('is-active'));
+        inspectNode(seq[i].focus);
+        i++;
+        if (i < seq.length) {
+          REPLAY_TIMER = setTimeout(step, 900);
+        } else {
+          REPLAY_TIMER = null;
+          btn.textContent = '▶ Replay';
+        }
+      }
+      step();
+    }
+
+    async function triggerStop() {
+      const res = await fetch('/api/stop', { method: 'POST' });
+      if (res.ok) {
+        document.getElementById('bar-title').textContent = 'STOP Signal Sent';
+        document.getElementById('bar-desc').textContent = 'Created runs/caldera/STOP kill-switch file.';
+      }
+    }
+
+    refreshRuns();
+  </script>
+</body>
+</html>

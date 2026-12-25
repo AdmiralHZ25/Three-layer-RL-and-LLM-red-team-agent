@@ -62,7 +62,7 @@ class SafeImpactYamlAndStrategyTests(unittest.TestCase):
 
     def test_choice_prompt_includes_stage_strategy(self):
         link = _link('I1', name='Safe Lab Impact Proof', tactic='impact')
-        p = build_choice_prompt(DEFAULT_MISSION, [link], stage='impact', privilege='Elevated', autonomy_level='L3')
+        p = build_choice_prompt(DEFAULT_MISSION, [link], stage='impact', privilege='Elevated')
         self.assertIn('reversible lab proof-of-impact', p)
 
 
