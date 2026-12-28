@@ -21,7 +21,7 @@ All records are stored in memory and optionally saved to a .npz file at the end.
 import json
 import random
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import List, Optional, Tuple
 
@@ -84,8 +84,9 @@ class CalderaExperienceRecorder:
         return bits
 
     def record_transition(self, feature: np.ndarray, reward: float, next_features: Optional[np.ndarray],
-                          done: bool = False, duration: int = 1, mask: Optional[Tuple[int, ...]] = None):
-        """Thread-safe direct recording of one context-aware transition (from RL or LLM expert demo)."""
+                          done: bool = False, duration: int = 1, mask: Optional[Tuple[int, ...]] = None) -> int:
+        """Thread-safe direct recording of one context-aware transition (from RL or LLM expert demo).
+        Returns the transition index so callers can credit delayed terminal verification rewards."""
         feat = np.asarray(feature, dtype=np.float32).reshape(-1)
         if next_features is None or len(next_features) == 0:
             nxt = np.zeros((0, feat.shape[0]), dtype=np.float32)
@@ -93,6 +94,7 @@ class CalderaExperienceRecorder:
             nxt = np.asarray(next_features, dtype=np.float32).reshape(-1, feat.shape[0])
         with self._lock:
             use_mask = tuple(mask) if mask is not None else self.draw_mask()
+            idx = len(self.transitions)
             self.transitions.append(Transition(
                 feature=feat.copy(),
                 reward=float(reward),
@@ -101,6 +103,20 @@ class CalderaExperienceRecorder:
                 duration=max(int(duration), 1),
                 mask=use_mask,
             ))
+            return idx
+
+    def credit_transition(self, index: int, reward_delta: float, mark_done: bool = True) -> bool:
+        """Atomically credit delayed terminal reward (e.g., +100.0 after objective verification) onto a transition."""
+        with self._lock:
+            if index is None or index < 0 or index >= len(self.transitions):
+                return False
+            old = self.transitions[index]
+            self.transitions[index] = replace(
+                old,
+                reward=float(old.reward) + float(reward_delta),
+                done=bool(old.done or mark_done),
+            )
+            return True
 
     # ------------------------------------------------------------------
     def _feature_for(self, link, tick: int) -> Optional[np.ndarray]:

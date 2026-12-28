@@ -106,6 +106,26 @@ class AbilityMemory:
             self._save()
         return ok
 
+    def stats(self, ability_id):
+        """Return (ok_count, fail_count) accumulated across runs for ``ability_id``."""
+        with self._lock:
+            entry = self._data.get(ability_id)
+        if not isinstance(entry, dict):
+            return 0, 0
+        ok = int(entry.get('ok', 0))
+        fail = int(entry.get('timeouts', 0)) + int(entry.get('errors', 0))
+        return ok, fail
+
+    def all_stats(self):
+        """Snapshot {ability_id: (ok_count, fail_count)} across all persisted abilities."""
+        with self._lock:
+            items = list(self._data.items())
+        out = {}
+        for aid, entry in items:
+            if isinstance(entry, dict):
+                out[aid] = (int(entry.get('ok', 0)), int(entry.get('timeouts', 0)) + int(entry.get('errors', 0)))
+        return out
+
     def blocked_across_runs(self, ability_id):
         with self._lock:
             entry = self._data.get(ability_id)

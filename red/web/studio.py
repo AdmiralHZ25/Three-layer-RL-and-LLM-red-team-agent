@@ -277,8 +277,18 @@ def _build_trace_spans(summary: dict, score: dict, kb: Optional[dict], steps: Li
                 ['Stage 1', str((kb.get('stage_ability_counts') or {}).get('stage1', 0))],
                 ['Stage 2/3', f"{(kb.get('stage_ability_counts') or {}).get('stage2', 0)} / {(kb.get('stage_ability_counts') or {}).get('stage3', 0)}"],
             ],
-            'overview': 'Auto-grounded from live Caldera potential-links using exact Worker safety, scope, and executor filters.',
-            'input': f"Raw Caldera links inspected: {kb.get('total_raw_links', 0)}",
+            'overview': (
+                'Auto-grounded offline with zero hardcoded internet prompts.\n'
+                + (
+                    f"Primary source: {(kb.get('knowledge_sources') or {}).get('primary_action_catalog', 'Caldera live potential-links')}\n"
+                    f"YAML enrichment: {', '.join((kb.get('knowledge_sources') or {}).get('yaml_enrichment_files') or ['none'])}\n"
+                    f"Memory source: {(kb.get('knowledge_sources') or {}).get('empirical_memory', 'EnvironmentStateManager')}"
+                )
+            ),
+            'input': json.dumps({
+                'raw_links_inspected': kb.get('total_raw_links', 0),
+                'knowledge_sources': kb.get('knowledge_sources', {}),
+            }, indent=2, ensure_ascii=False),
             'output': json.dumps(kb.get('stages', {}), indent=2, ensure_ascii=False)[:4000],
         })
 

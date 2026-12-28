@@ -62,6 +62,7 @@ MENU = """
     c  LLM only                   (Ollama, no RL)
     f  Multi-stage RL + LLM       (old 3-specialist pipeline: recon/advance/impact)
     i  Hierarchical RL + LLM      (new staged specialists, 500 ep, 2026-11-30)
+    m  Multi-Worker RL + LLM      (Slides 8-10 Path-Parallel + Harness on CAGE-4)
     x  Custom run
 
   CALDERA EMULATION  (lab VM only, Caldera server must be running)
@@ -224,6 +225,7 @@ ACTIONS = {
     'c': lambda: run_eval(QUICK_SEEDS, True, 'llm_only', llm_only=True),
     'f': lambda: run_eval(QUICK_SEEDS, True, 'multi_rl_llm', specialists=True),
     'i': lambda: run_eval(QUICK_SEEDS, True, 'hierarchical_rl_llm', specialists=True, ckpts_dict=HIERARCHICAL_CKPTS),
+    'm': lambda: run_cage4_multiworker_menu(),
     'r': summary,
     's': check_install,
     'o': check_ollama,
@@ -777,27 +779,34 @@ def run_single_session(client, C, agent, objective, use_rl=False, rl_chooser=Non
     return summary
 
 
-def _load_bootstrapped_dqn_agents():
-    """Load stage-specialist Bootstrapped DQN agents (pure DQN target_mode='dqn', Osband et al. 2016)."""
+def _load_bootstrapped_dqn_agents(use_specialists: bool = False):
+    """Load Bootstrapped DQN agents (pure DQN target_mode='dqn', Osband et al. 2016).
+
+    Defaults to the calibrated general / fine-tuned checkpoint (``GENERAL_CKPT``) across all stages
+    to avoid Q-value overestimation observed in legacy ``hierarchical_stage1_ep500.pt`` and untrained
+    ``hierarchical_stage2_ep500.pt`` (pass ``use_specialists=True`` only for ablation tests).
+    """
     if not GENERAL_CKPT.exists():
         print(f'Checkpoint not found: {GENERAL_CKPT.relative_to(ROOT)}. Running without RL tier.')
         return None, 0.85, 0.8
     try:
         from red.agents.rl import BootstrappedDQNAgent
         from red.caldera.choosers import read_gate_lock
-        agents = {'general': BootstrappedDQNAgent.load(GENERAL_CKPT)}
-        stage_map = {'stage1': HIERARCHICAL_CKPTS['recon'],
-                     'stage2': HIERARCHICAL_CKPTS['advance'],
-                     'stage3': HIERARCHICAL_CKPTS['impact']}
-        for stage, ckpt in stage_map.items():
-            if ckpt.exists():
-                loaded = BootstrappedDQNAgent.load(ckpt)
-                if loaded.updates > 0:
-                    agents[stage] = loaded
+        general = BootstrappedDQNAgent.load(GENERAL_CKPT)
+        agents = {'general': general, 'stage1': general, 'stage2': general, 'stage3': general}
+        if use_specialists:
+            stage_map = {'stage1': HIERARCHICAL_CKPTS['recon'],
+                         'stage2': HIERARCHICAL_CKPTS['advance'],
+                         'stage3': HIERARCHICAL_CKPTS['impact']}
+            for stage, ckpt in stage_map.items():
+                if ckpt.exists():
+                    loaded = BootstrappedDQNAgent.load(ckpt)
+                    if loaded.updates > 0:
+                        agents[stage] = loaded
         for a in agents.values():
             a.online.eval()
         theta, delta = read_gate_lock(GATE_LOCK) if GATE_LOCK.exists() else (0.85, 0.8)
-        print(f'Bootstrapped DQN loaded: {", ".join(sorted(agents))}. Gate: tau>={theta}, sigma<={delta}.')
+        print(f'Bootstrapped DQN loaded ({GENERAL_CKPT.name}): {", ".join(sorted(agents))}. Gate: tau>={theta}, sigma<={delta}.')
         return agents, theta, delta
     except Exception as exc:
         print(f'Bootstrapped DQN failed to load: {exc}. Running without RL tier.')
@@ -968,6 +977,21 @@ def caldera_retrain():
         print(f'\nDone. {out_path.name} saved — menu g now uses this checkpoint.')
     except Exception as exc:
         print(f'Fine-tuning failed: {type(exc).__name__}: {exc}')
+
+
+def run_cage4_multiworker_menu():
+    """Run the Slides 8-10 Path-Parallel Multi-Worker architecture directly on CybORG CAGE-4."""
+    from red.simulator.cage4_sim import main as cage4_sim_main
+    seed_in = input('Validation seed (30000-39999, Enter = 30000): ').strip() or '30000'
+    use_llm = input('Use local Ollama qwen3-red? (y/n, Enter = y): ').strip().lower() != 'n'
+    compare = input('Compare side-by-side with CAGE-4 baseline? (y/n, Enter = y): ').strip().lower() != 'n'
+    if use_llm and not check_ollama():
+        print('Ollama not ready. Cancel or re-run with n for RL-only.')
+        return
+    argv = ['--seed', seed_in, '--llm', 'ollama' if use_llm else 'none']
+    if compare:
+        argv.append('--compare')
+    cage4_sim_main(argv)
 
 
 def launch_studio_ui():

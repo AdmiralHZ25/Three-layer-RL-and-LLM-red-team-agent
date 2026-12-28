@@ -161,6 +161,7 @@ class ActionSpaceKB:
     total_eligible_abilities: int = 0
     stage_ability_counts: Dict[str, int] = field(default_factory=lambda: {'stage1': 0, 'stage2': 0, 'stage3': 0})
     filtered_out_count: int = 0
+    knowledge_sources: Dict[str, object] = field(default_factory=dict)
 
     @classmethod
     def from_links(
@@ -227,14 +228,19 @@ class ActionSpaceKB:
                 fail_sum = 0
                 if state is not None:
                     for x in items:
-                        # Pull both live session stats and persistent AbilityMemory outcomes
-                        ok_c, fail_c = state._ability_stats.get(x.ability_id, (0, 0))
-                        ok_sum += ok_c
-                        fail_sum += fail_c
-                        mem_rec = getattr(state.ability_memory, '_records', {}).get(x.ability_id)
-                        if isinstance(mem_rec, dict):
-                            ok_sum += int(mem_rec.get('ok', 0))
-                            fail_sum += int(mem_rec.get('fail', 0))
+                        # Pull combined persistent AbilityMemory + live session stats without double-counting
+                        if hasattr(state, 'ability_counts'):
+                            ok_c, fail_c = state.ability_counts(x.ability_id)
+                            ok_sum += ok_c
+                            fail_sum += fail_c
+                        else:
+                            ok_c, fail_c = state._ability_stats.get(x.ability_id, (0, 0))
+                            ok_sum += ok_c
+                            fail_sum += fail_c
+                            if hasattr(state.ability_memory, 'stats'):
+                                m_ok, m_fail = state.ability_memory.stats(x.ability_id)
+                                ok_sum += m_ok
+                                fail_sum += m_fail
 
                 sample_desc = next((desc_map[x.ability_id] for x in items if x.ability_id in desc_map), '')
                 entries.append(TechniqueEntry(
@@ -254,6 +260,20 @@ class ActionSpaceKB:
             stages_out[st_name] = entries
 
         raw_unique_ids = {l.ability_id for l in raw_links}
+        platforms = sorted({(getattr(l, 'platform', '') or '').strip().lower() for l in raw_links if getattr(l, 'platform', '')})
+        if platforms == ['cage4']:
+            primary_source = 'CybORG CAGE-4 live candidates (red.simulator.cage4.candidates)'
+        else:
+            primary_source = 'Caldera live API (GET /api/v2/operations/{op_id}/potential-links/{paw})'
+        yaml_loaded = [Path(p).name for p in (yaml_enrich_paths or ()) if Path(p).exists()]
+        sources = {
+            'primary_action_catalog': primary_source,
+            'yaml_enrichment_files': yaml_loaded,
+            'yaml_descriptions_loaded': len(desc_map),
+            'empirical_memory': 'AbilityMemory + EnvironmentStateManager' if state is not None else 'none (stateless build)',
+            'stage_tactic_taxonomy': 'red/caldera/stage_router.py (CATEGORY_TACTICS) + MITRE ATT&CK v20 (red/caldera/mapping.py)',
+            'internet_required': False,
+        }
         return cls(
             stages=stages_out,
             descriptions=desc_map,
@@ -261,6 +281,7 @@ class ActionSpaceKB:
             total_eligible_abilities=len(seen_eligible_ids),
             stage_ability_counts=stage_counts,
             filtered_out_count=max(len(raw_unique_ids) - len(seen_eligible_ids), 0),
+            knowledge_sources=sources,
         )
 
     def describe(self, ability_id: str, max_chars: int = 80) -> str:
@@ -287,8 +308,11 @@ class ActionSpaceKB:
             'stage2': 'STAGE2 (credential-access, privilege-escalation, execution, defense-evasion, persistence)',
             'stage3': 'STAGE3 (impact, exfiltration)',
         }
+        src_primary = self.knowledge_sources.get('primary_action_catalog', 'Caldera live potential-links')
+        yaml_files = self.knowledge_sources.get('yaml_enrichment_files') or []
+        yaml_note = f" + YAML docs ({', '.join(yaml_files)})" if yaml_files else ''
         lines = [
-            'Available Action Space on Target (auto-grounded from Caldera — ONLY plan steps supported below):'
+            f'Available Action Space on Target (Knowledge Source: {src_primary}{yaml_note} — ONLY plan steps supported below):'
         ]
         for st in ('stage1', 'stage2', 'stage3'):
             entries = self.stages.get(st, [])
@@ -320,6 +344,7 @@ class ActionSpaceKB:
         """JSON-serializable snapshot saved to runs/.../action_space_kb.json for thesis auditability."""
         return {
             'schema': 'red-agent-action-kb-v1',
+            'knowledge_sources': dict(self.knowledge_sources),
             'total_raw_links': self.total_raw_links,
             'total_eligible_abilities': self.total_eligible_abilities,
             'filtered_out_count': self.filtered_out_count,

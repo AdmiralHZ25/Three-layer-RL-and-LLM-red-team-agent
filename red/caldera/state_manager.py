@@ -27,13 +27,20 @@ from red.caldera.mission import MilestoneTracker, has_av_block
 from red.caldera.planner import DATA_LABEL, notes_text, objective_terms, relevance_score
 from red.caldera.stage_router import category_of
 
-# MDP reward weights aligned with the approved Bootstrapped DQN workflow
+# MDP reward weights aligned with CAGE-4 scale (general_v2_seed42_ep500.pt) for Sim-to-Real fine-tuning
 STEP_COST = -0.05
-EXEC_FAIL_PENALTY = -1.0
-NEW_FACT_BONUS = 0.5
-STEP_SUCCESS_BONUS = 5.0
-STAGE_HANDOFF_BONUS = 10.0
-OBJECTIVE_PROVEN_BONUS = 100.0
+STEP_SUCCESS_BONUS = 1.0           # prevents reward hacking vs repeating easy steps (matches experience.py)
+NEW_FACT_BONUS = 0.3
+NEW_FACT_CAP = 3.0                 # cap per step so verbose output cannot explode Q-values
+MILESTONE_M1_BONUS = 5.0           # once per run: initial foothold/recon (matches CAGE-4 restricted)
+MILESTONE_M2_BONUS = 10.0          # once per run: stage-2 advance progress (matches CAGE-4 foothold)
+MILESTONE_M3_BONUS = 15.0          # once per run: privilege/cred elevation (matches CAGE-4 privilege)
+STAGE_HANDOFF_BONUS = MILESTONE_M2_BONUS  # backward-compatible alias
+OBJECTIVE_PROVEN_BONUS = 100.0     # terminal kill-chain objective verified (matches CAGE-4 impact)
+EXEC_FAIL_PENALTY = -0.5           # generic nonzero/empty execution failure
+ACCESS_DENIED_PENALTY = -1.0       # privilege mismatch failure (teaches RL slot 19 priv_mismatch)
+AV_BLOCK_PENALTY = -2.0            # Defender/AMSI block (teaches RL stealth/evasion avoidance)
+TIMEOUT_PENALTY = -2.0             # Sandcat command timeout (teaches RL to avoid hanging abilities)
 
 STAGE_TO_NORM = {
     'stage1': 0.0, 'recon': 0.0,
@@ -117,12 +124,22 @@ class EnvironmentStateManager:
         # Per-path isolated outputs so each worker verifies only its own evidence
         self._path_outputs: Dict[str, List[str]] = {}
 
-        # Per-ability outcome stats for real RL feature slot 18
-        self._ability_stats: Dict[str, Tuple[int, int]] = {}  # ability_id -> (ok_count, fail_count)
+        # Per-ability outcome stats for real RL feature slot 18 (persisted prior + live session, zero double-count)
+        self._prior_ability_stats: Dict[str, Tuple[int, int]] = (
+            self.ability_memory.all_stats() if hasattr(self.ability_memory, 'all_stats') else {}
+        )
+        self._ability_stats: Dict[str, Tuple[int, int]] = {}  # ability_id -> (session_ok, session_fail)
         # Actions already tried (failed or succeeded) per (path_id, step_id) so recovery never loops on same action
         self._tried_in_step: Dict[Tuple[str, str], Set[str]] = {}
         # Global sent ability_ids per path so a path does not repeat identical abilities blindly
         self._sent_in_path: Dict[str, Set[str]] = {}
+        # Cross-worker anti-duplication on shared Sandcat agent (in-flight + already succeeded abilities)
+        self._inflight_abilities: Set[str] = set()
+        self._global_succeeded_abilities: Set[str] = set()
+        # One-time run milestones + delayed terminal +100.0 replay tracking per path
+        self._paid_milestones: Set[str] = set()
+        self._credited_paths: Set[str] = set()
+        self._last_path_transition_idx: Dict[str, int] = {}
 
         # Pull any facts already present in hub
         for item in self.hub.read_all():
@@ -160,11 +177,42 @@ class EnvironmentStateManager:
                 if kind == 'privilege' and str(value).lower() == 'high':
                     self.elevated = True
 
-    def ability_success_rate(self, ability_id: str) -> float:
+    def ability_counts(self, ability_id: str) -> Tuple[int, int]:
+        """Combined (ok_count, fail_count) from persistent AbilityMemory prior + current session."""
         with self._lock:
-            ok, fail = self._ability_stats.get(ability_id, (0, 0))
+            p_ok, p_fail = self._prior_ability_stats.get(ability_id, (0, 0))
+            s_ok, s_fail = self._ability_stats.get(ability_id, (0, 0))
+        return p_ok + s_ok, p_fail + s_fail
+
+    def ability_success_rate(self, ability_id: str) -> float:
+        ok, fail = self.ability_counts(ability_id)
         total = ok + fail
         return 0.5 if total == 0 else ok / total
+
+    def claim_ability(self, ability_id: str) -> None:
+        """Mark ``ability_id`` as currently in-flight so sibling workers avoid concurrent duplicates."""
+        if ability_id:
+            with self._lock:
+                self._inflight_abilities.add(ability_id)
+
+    def release_ability(self, ability_id: str) -> None:
+        """Clear in-flight mark for ``ability_id`` once execution finishes or raises."""
+        if ability_id:
+            with self._lock:
+                self._inflight_abilities.discard(ability_id)
+
+    def credit_objective_proven(self, path_id: str, bonus: float = OBJECTIVE_PROVEN_BONUS) -> bool:
+        """Credit terminal +100.0 reward and done=True onto ``path_id``'s last replay transition after verification."""
+        with self._lock:
+            if path_id in self._credited_paths:
+                return False
+            idx = self._last_path_transition_idx.get(path_id)
+            if idx is None or self.experience_recorder is None:
+                return False
+            self._credited_paths.add(path_id)
+        if hasattr(self.experience_recorder, 'credit_transition'):
+            return bool(self.experience_recorder.credit_transition(idx, float(bonus), mark_done=True))
+        return False
 
     def tried_abilities(self, path_id: str, step_id: str) -> Set[str]:
         with self._lock:
@@ -188,12 +236,19 @@ class EnvironmentStateManager:
             return list(self.error_log[-limit:])
 
     def filter_eligible_links(self, links, path_id: str, step_id: str) -> list:
-        """Drop actions that timed out/failed in this step, belong to broken families, or already ran in this path."""
+        """Drop actions that timed out/failed in this step, belong to broken families, or already ran in this path.
+
+        Also applies cross-worker anti-duplication on a shared Sandcat target: prefers abilities not currently
+        in-flight or already succeeded by a sibling worker, falling back gracefully when the catalog has no
+        other alternatives so small test catalogs never starve.
+        """
         with self._lock:
             tried_step = set(self._tried_in_step.get((path_id, step_id), ()))
             sent_path = set(self._sent_in_path.get(path_id, ()))
             run_families = set(self.blocked_families)
             atomic_missing = self.atomic_missing
+            inflight = set(self._inflight_abilities)
+            global_done = set(self._global_succeeded_abilities)
         out = []
         for link in links:
             if link.ability_id in tried_step or link.ability_id in sent_path:
@@ -203,7 +258,13 @@ class EnvironmentStateManager:
             if atomic_missing and _ATOMIC_MISSING in (link.command or ''):
                 continue
             out.append(link)
-        return out
+        if path_id == '__kb__' or len(out) <= 1:
+            return out
+        distinct = [l for l in out if l.ability_id not in inflight and l.ability_id not in global_done]
+        if distinct:
+            return distinct
+        not_inflight = [l for l in out if l.ability_id not in inflight]
+        return not_inflight if not_inflight else out
 
     # ------------------------------------------------------------------
     # View 1: Numeric RL State-Action Features (all 20 dims populated)
@@ -232,6 +293,7 @@ class EnvironmentStateManager:
             snap_advance = self.advance_done
             snap_av = self.av_blocked
             step_fails = sum(1 for e in self.error_log if e.path_id == path_id and e.step_id == step_id)
+            prior_stats = dict(self._prior_ability_stats)
             stats = dict(self._ability_stats)
 
         terms = objective_terms(objective, [step_goal])
@@ -245,7 +307,9 @@ class EnvironmentStateManager:
             tcls = tactic_class(getattr(link, 'tactic', None))
             if tcls is None:
                 continue
-            ok_c, fail_c = stats.get(link.ability_id, (0, 0))
+            p_ok, p_fail = prior_stats.get(link.ability_id, (0, 0))
+            s_ok, s_fail = stats.get(link.ability_id, (0, 0))
+            ok_c, fail_c = p_ok + s_ok, p_fail + s_fail
             rate = 0.5 if (ok_c + fail_c) == 0 else ok_c / (ok_c + fail_c)
             needs_elev = str(getattr(link, 'privilege', '') or '').strip().lower() == 'elevated'
             ctx = {
@@ -262,7 +326,11 @@ class EnvironmentStateManager:
                 'priv_mismatch': bool(needs_elev and not snap_elevated),
             }
             eligible.append(idx)
-            rows.append(caldera_features(tcls, tick, max(horizon, 1), context=ctx))
+            sim_feat = getattr(link, '_sim_feature', None)
+            if sim_feat is not None and len(sim_feat) == CALDERA_FEATURE_DIM:
+                rows.append(np.asarray(sim_feat, dtype=np.float32))
+            else:
+                rows.append(caldera_features(tcls, tick, max(horizon, 1), context=ctx))
             tactics.append(tcls)
 
         if not rows:
@@ -399,6 +467,7 @@ class EnvironmentStateManager:
             self._tried_in_step.setdefault((path_id, step_id), set()).add(link.ability_id)
             if step_succeeded:
                 self._sent_in_path.setdefault(path_id, set()).add(link.ability_id)
+                self._global_succeeded_abilities.add(link.ability_id)
 
             ok_c, fail_c = self._ability_stats.get(link.ability_id, (0, 0))
             if step_succeeded:
@@ -464,27 +533,51 @@ class EnvironmentStateManager:
                     excerpt=excerpt,
                 ))
 
-        # Compute structured MDP reward aligned with Bootstrapped DQN contract
+        # Compute structured MDP reward aligned with CAGE-4 scale (+1 step, one-time M1/M2/M3 milestones, +100 goal)
+        milestone_bonus = 0.0
+        if step_succeeded:
+            with self._lock:
+                if self.foothold and 'm1' not in self._paid_milestones:
+                    self._paid_milestones.add('m1')
+                    milestone_bonus += MILESTONE_M1_BONUS
+                if (self.advance_done or stage_completed and STAGE_TO_CATEGORY.get(stage) == 'advance') and 'm2' not in self._paid_milestones:
+                    self._paid_milestones.add('m2')
+                    milestone_bonus += MILESTONE_M2_BONUS
+                if (self.elevated or getattr(self.milestones, 'm3_priv_cred', False)) and 'm3' not in self._paid_milestones:
+                    self._paid_milestones.add('m3')
+                    milestone_bonus += MILESTONE_M3_BONUS
+
         reward = STEP_COST
         if step_succeeded:
             reward += STEP_SUCCESS_BONUS
-            reward += NEW_FACT_BONUS * len(new_facts_list)
-            if stage_completed:
-                reward += STAGE_HANDOFF_BONUS
+            reward += min(NEW_FACT_BONUS * len(new_facts_list), NEW_FACT_CAP)
+            reward += milestone_bonus
             if objective_proven:
                 reward += OBJECTIVE_PROVEN_BONUS
+                with self._lock:
+                    self._credited_paths.add(path_id)
         else:
-            reward += EXEC_FAIL_PENALTY
+            if av_hit:
+                reward += AV_BLOCK_PENALTY
+            elif timed_out:
+                reward += TIMEOUT_PENALTY
+            elif denied_hit:
+                reward += ACCESS_DENIED_PENALTY
+            else:
+                reward += EXEC_FAIL_PENALTY
 
         # Record off-policy transition into shared Bootstrapped DQN replay recorder (for RL AND LLM expert demos!)
         if self.experience_recorder is not None and feature_vec is not None:
-            self.experience_recorder.record_transition(
+            t_idx = self.experience_recorder.record_transition(
                 feature=feature_vec,
                 reward=reward,
                 next_features=next_features,
                 done=done or objective_proven,
                 duration=1,
             )
+            if isinstance(t_idx, int):
+                with self._lock:
+                    self._last_path_transition_idx[path_id] = t_idx
 
         return ObservationVerdict(
             exec_ok=exec_ok,

@@ -861,9 +861,13 @@ class StageWorker:
                       max_steps=self.max_steps_budget, stop_file=self.stop_file)
         scope.check_link(link)
 
-        link_id = client.submit(op_id, link, allowed=set(allowed_ids))
-        status = client.wait(op_id, link_id)
-        raw = client.get_link_result(op_id, link_id) or ''
+        self.state.claim_ability(link.ability_id)
+        try:
+            link_id = client.submit(op_id, link, allowed=set(allowed_ids))
+            status = client.wait(op_id, link_id)
+            raw = client.get_link_result(op_id, link_id) or ''
+        finally:
+            self.state.release_ability(link.ability_id)
         self.stats['total_executions'] += 1
 
         # Build next_features snapshot for off-policy Bootstrapped DQN TD bootstrap
@@ -1145,6 +1149,7 @@ class StageWorker:
                             else:
                                 verified, evidence = self._verify_stage3_objective(path_ctx, last_raw)
                                 if verified:
+                                    self.state.credit_objective_proven(path_ctx.path_id)
                                     path_ctx.status = 'completed'
                                     path_ctx.evidence = evidence
                                     self._emit_timeline('completed_objective', path_ctx, evidence[:120])
@@ -1670,9 +1675,13 @@ class PathWorker:
         scope.check_link(link)
 
         started_at = datetime.now().isoformat(timespec='milliseconds')
-        link_id = client.submit(op_id, link, allowed=set(allowed_ids))
-        status = client.wait(op_id, link_id)
-        raw = client.get_link_result(op_id, link_id) or ''
+        self.state.claim_ability(link.ability_id)
+        try:
+            link_id = client.submit(op_id, link, allowed=set(allowed_ids))
+            status = client.wait(op_id, link_id)
+            raw = client.get_link_result(op_id, link_id) or ''
+        finally:
+            self.state.release_ability(link.ability_id)
         finished_at = datetime.now().isoformat(timespec='milliseconds')
         self.stats['total_executions'] += 1
 
@@ -1970,6 +1979,7 @@ class PathWorker:
                         else:
                             verified, evidence = self._verify_path_objective(path_ctx, last_raw)
                             if verified:
+                                self.state.credit_objective_proven(path_ctx.path_id)
                                 self.stats['paths_completed'] += 1
                                 path_ctx.status = 'completed'
                                 path_ctx.evidence = evidence
