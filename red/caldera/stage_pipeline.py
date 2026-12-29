@@ -35,6 +35,7 @@ from red.caldera.ability_memory import OK_STATUS, evaluate_outcome, silent_verif
 from red.caldera.action_kb import ActionSpaceKB, extract_technique_ids
 from red.caldera.agent_loop import HUMAN_STATUSES, offered_links
 from red.caldera.audit import AuditChain, risk_tier
+from red.caldera.facts import identity_facts
 from red.caldera.mapping import tactic_class
 from red.caldera.planner import (
     CHOICE_MAX_TOKENS,
@@ -186,6 +187,28 @@ class StepOutcome:
 # ---------------------------------------------------------------------------
 # 1. Recon Agent (Fixed / Deterministic Script)
 # ---------------------------------------------------------------------------
+
+def _seed_identity_facts(client, state, paw: str, log=print) -> int:
+    """Put the agent's own host, IPv4 addresses and account into the shared facts, taken from the Caldera agent record.
+
+    Recon outputs often carry none of these (a share listing or a port count has no host name), so the planner would
+    otherwise start with no victim context. It is called after the recon pass, so it does not trip the recon
+    fact_threshold. Returns how many facts were added. A Caldera error is logged and gives 0.
+    """
+    try:
+        agent = next((a for a in client.list_agents() if a.get('paw') == paw), None)
+    except Exception as exc:  # the run goes on without the identity facts
+        log(f'[identity] could not read the agent record: {exc}')
+        return 0
+    if agent is None:
+        log(f'[identity] paw {paw} is not in the agent list; no identity facts added')
+        return 0
+    facts = identity_facts(agent)
+    state.add_seed_facts(facts)
+    shown = ', '.join(f'{kind}={value}' for kind, value in facts)
+    log(f'[identity] added {len(facts)} facts from the agent record: {shown}')
+    return len(facts)
+
 
 class ReconAgent:
     """Fixed deterministic reconnaissance pass run once before the Planner generates kill-chain paths.
@@ -1449,6 +1472,9 @@ def run_stage_pipelined(
         )
         recon_raw_links = recon_agent.last_raw_links
 
+    # Step 1a: the agent's own identity from the Caldera agent record (after recon, see _seed_identity_facts)
+    recon_summary['identity_facts'] = _seed_identity_facts(make_client(), state, paw, log)
+
     # Step 1b: Auto-Grounded Action-Space Knowledge Base (from live Caldera abilities)
     grounded_kb = _build_grounded_action_kb(
         make_client, paw, state, recon_raw_links, curated_ids, agent_privilege,
@@ -2266,6 +2292,9 @@ def run_path_parallel(
             stop_file=stop_path, agent_privilege=agent_privilege, log=log,
         )
         recon_raw_links = recon_agent.last_raw_links
+
+    # Step 1a: the agent's own identity from the Caldera agent record (after recon, see _seed_identity_facts)
+    recon_summary['identity_facts'] = _seed_identity_facts(make_client(), state, paw, log)
 
     # Step 1b: Auto-Grounded Action-Space Knowledge Base (from live Caldera abilities)
     grounded_kb = _build_grounded_action_kb(

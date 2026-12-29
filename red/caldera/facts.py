@@ -17,6 +17,7 @@ Known limitation: the output does not say which host is the agent's own, so the 
 """
 import ipaddress
 import re
+from collections.abc import Mapping
 
 # goal or requirement name -> fact kind that it counts
 GOAL_KINDS = {'host_lain': 'host', 'ip': 'ip', 'port': 'port', 'user': 'user'}
@@ -29,6 +30,13 @@ _NETSTAT_PORT = re.compile(r'^[ \t]*(?:TCP|UDP)[ \t]+\S+:(\d{1,5})[ \t]', re.M |
 _NMAP_PORT = re.compile(r'^[ \t]*(\d{1,5})/(?:tcp|udp)[ \t]+open\b', re.M | re.I)
 _DOMAIN_USER = re.compile(r'^[ \t]*[\w .-]+\\([\w.$-]+)[ \t]*$', re.M)
 _USERNAME_ENV = re.compile(r'\bUSERNAME=([\w.$-]+)', re.I)
+# C:\Users\<name>\... anywhere in the text (directory listings, file paths, USERPROFILE=). The name must end at a
+# backslash or at the end of the line, so a profile folder with a space in its name is not cut short.
+_PROFILE_USER = re.compile(r'\\users\\([\w.$-]{1,32})(?=[\\\r\n]|$)', re.I | re.M)
+_PROFILE_SYSTEM = frozenset({'public', 'default', 'all users', 'defaultapppool', 'defaultuser0', 'desktop.ini'})
+_HOST_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9-]{0,14}')
+_ACCOUNT_NAME = re.compile(r'[\w.$-]{1,64}')
+_UNKNOWN_ACCOUNTS = frozenset({'', 'unknown', 'none', 'null'})
 
 
 def _norm(kind, value):
@@ -73,6 +81,7 @@ def _ports(text):
 def _users(text):
     names = [m.group(1) for m in _DOMAIN_USER.finditer(text)]
     names += [m.group(1) for m in _USERNAME_ENV.finditer(text)]
+    names += [m.group(1) for m in _PROFILE_USER.finditer(text) if m.group(1).lower() not in _PROFILE_SYSTEM]
     return {('user', _norm('user', n)) for n in names}
 
 
@@ -80,6 +89,26 @@ def extract_facts(output_text):
     """Facts found in one output text, as a sorted list of unique (kind, value) tuples. None or '' gives []."""
     text = output_text or ''
     return sorted(_ips(text) | _hosts(text) | _ports(text) | _users(text))
+
+
+def identity_facts(agent):
+    """Facts the Caldera agent record already knows about its own machine: host name, IPv4 addresses and the account
+    the agent runs as. `agent` is one entry of Caldera's agent list (keys host, host_ip_addrs, username). A missing or
+    malformed field is left out. The agent's own host is included (see the known limitation above).
+    """
+    if not isinstance(agent, Mapping):
+        return []
+    out = set()
+    host = str(agent.get('host') or '').strip()
+    if _HOST_NAME.fullmatch(host):
+        out.add(('host', _norm('host', host)))
+    addresses = agent.get('host_ip_addrs') or []
+    if isinstance(addresses, (list, tuple)):
+        out |= _ips(' '.join(str(a) for a in addresses))
+    account = str(agent.get('username') or '').strip()
+    if account.lower() not in _UNKNOWN_ACCOUNTS and _ACCOUNT_NAME.fullmatch(account):
+        out.add(('user', _norm('user', account)))
+    return sorted(out)
 
 
 def check_need(need):
