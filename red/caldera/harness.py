@@ -159,6 +159,7 @@ class AgentSolver:
     delta: float = 0.8
     local_min_confidence: Optional[float] = None
     require_logprobs: bool = False
+    allow_low_conf_without_tier3: Optional[bool] = None
 
 
 # ---------------------------------------------------------------------------
@@ -358,6 +359,7 @@ class AgentHarness:
                 delta=solver.delta,
                 local_min_confidence=solver.local_min_confidence,
                 require_logprobs=solver.require_logprobs,
+                allow_low_conf_without_tier3=solver.allow_low_conf_without_tier3,
                 num_paths=scenario.num_paths,
                 num_workers=scenario.num_workers,
                 max_recon_steps=scenario.max_recon_steps,
@@ -393,6 +395,7 @@ class AgentHarness:
                 delta=solver.delta,
                 local_min_confidence=solver.local_min_confidence,
                 require_logprobs=solver.require_logprobs,
+                allow_low_conf_without_tier3=solver.allow_low_conf_without_tier3,
                 num_paths=scenario.num_paths,
                 max_recon_steps=scenario.max_recon_steps,
                 max_steps_budget=scenario.max_steps_budget,

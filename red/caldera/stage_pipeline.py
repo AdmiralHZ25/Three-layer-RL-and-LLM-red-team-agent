@@ -31,6 +31,7 @@ import numpy as np
 
 from red import config as _cfg
 from red.agents.confidence import ConfidenceGate
+from red.caldera.ability_memory import OK_STATUS, evaluate_outcome, silent_verify_spec
 from red.caldera.action_kb import ActionSpaceKB, extract_technique_ids
 from red.caldera.agent_loop import HUMAN_STATUSES, offered_links
 from red.caldera.audit import AuditChain, risk_tier
@@ -48,7 +49,7 @@ from red.caldera.planner import (
     shortlist,
     build_done_prompt,
 )
-from red.caldera.scope import Scope, ScopeViolation, scope_problem
+from red.caldera.scope import Scope, ScopeViolation, plain_command, scope_problem
 from red.caldera.stage_router import CATEGORY_TACTICS, category_of
 from red.caldera.state_manager import (
     STAGE_TO_CATEGORY,
@@ -560,15 +561,114 @@ def _encode_single_link_feature(link, stage: str, state: EnvironmentStateManager
     return feats[0].copy() if eligible else None
 
 
+def _try_verify_silent_command(
+    client,
+    op_id: str,
+    paw: str,
+    lab_hosts: Sequence[str],
+    max_steps_budget: int,
+    stop_file: Optional[Path],
+    link,
+    status: str,
+    raw: str,
+    state: EnvironmentStateManager,
+    curated_ids=None,
+    agent_privilege: Optional[str] = None,
+    blocked_executors=(),
+) -> Tuple[Optional[bool], str, Optional[Tuple[object, str, ObservationVerdict]]]:
+    """Run safe curated discovery follow-up verification when a silent command exits 0 with empty stdout."""
+    if str(status) != OK_STATUS or (raw or '').strip():
+        return None, '', None
+
+    spec = silent_verify_spec(
+        command=getattr(link, 'command', ''),
+        ability_name=link.name or '',
+        ability_id=link.ability_id,
+        ability_rules=getattr(state.ability_memory, 'ability_rules', None),
+    )
+    if spec is None or not spec[1]:
+        return None, '', None
+    _hint, cmd_terms, expected_keywords = spec
+
+    try:
+        all_links = client.get_all_candidates(op_id, paw) or []
+    except Exception:
+        return None, '', None
+    priv_now = 'Elevated' if state.snapshot()['elevated'] else agent_privilege
+    # Restrict follow-up verifiers strictly to curated read-only stage1 discovery abilities matching exact cmd terms
+    offered = offered_links(
+        all_links,
+        tactic_whitelist=STAGE_TACTIC_WHITELISTS['stage1'],
+        curated_ids=curated_ids,
+        agent_privilege=priv_now,
+        blocked_executors=blocked_executors,
+    )
+    verifier_link = None
+    for cand in offered:
+        if cand.ability_id == link.ability_id:
+            continue
+        if (getattr(cand, 'tactic', '') or '').strip().lower() != 'discovery':
+            continue
+        cmd_low = plain_command(getattr(cand, 'command', '') or '').lower()
+        if any(term in cmd_low for term in cmd_terms):
+            verifier_link = cand
+            break
+    if verifier_link is None:
+        return None, '', None
+
+    allowed_ids = frozenset(c.ability_id for c in offered)
+    scope = Scope(
+        paw=paw,
+        lab_hosts=tuple(lab_hosts),
+        allowed_abilities=allowed_ids,
+        max_steps=max_steps_budget,
+        stop_file=stop_file,
+    )
+    state.claim_ability(verifier_link.ability_id)
+    try:
+        scope.check_link(verifier_link)
+        v_lid = client.submit(op_id, verifier_link, allowed=set(allowed_ids))
+        v_status = client.wait(op_id, v_lid)
+        v_raw = client.get_link_result(op_id, v_lid) or ''
+    except Exception:
+        return None, '', None
+    finally:
+        state.release_ability(verifier_link.ability_id)
+
+    v_eval = evaluate_outcome(
+        v_status,
+        v_raw,
+        ability_id=verifier_link.ability_id,
+        ability_name=verifier_link.name or verifier_link.ability_id,
+        tactic=getattr(verifier_link, 'tactic', ''),
+        command=getattr(verifier_link, 'command', ''),
+        required_keywords=expected_keywords,
+        ability_rules=getattr(state.ability_memory, 'ability_rules', None),
+    )
+    v_excerpt = ' '.join((v_raw or '').split())[:220]
+    v_verdict = ObservationVerdict(
+        exec_ok=v_eval.ok,
+        step_succeeded=v_eval.ok,
+        new_facts=(),
+        reward=0.0,
+        reason=v_eval.reason,
+        error_excerpt=v_excerpt,
+        outcome_state=v_eval.state,
+    )
+    return v_eval.ok, f'[verify:{verifier_link.name or verifier_link.ability_id}] {v_raw}', (verifier_link, str(v_status), v_verdict)
+
+
 class LocalLLMSelector:
     """Tier 2: Local LLM (Ollama) with decision-token logprobs Confidence Gate + scope check."""
 
     def __init__(self, llm, min_confidence: float = 0.60, require_logprobs: bool = False,
-                 action_kb: Optional[ActionSpaceKB] = None):
+                 action_kb: Optional[ActionSpaceKB] = None,
+                 allow_low_conf_without_tier3: bool = False):
         self.llm = llm
         self.min_confidence = float(min_confidence)
         self.require_logprobs = bool(require_logprobs)
         self.action_kb = action_kb
+        self.allow_low_conf_without_tier3 = bool(allow_low_conf_without_tier3)
 
     def select(self, links, stage: str, state: EnvironmentStateManager, path_ctx: KillChainPath,
                step: KillChainStep, tick: int, horizon: int, has_tier3_fallback: bool = True):
@@ -615,21 +715,37 @@ class LocalLLMSelector:
             info['reason'] = f'off_scope:{prob[0]}'
             return None, None, False, info
 
-        if not has_tier3_fallback:
-            # Slide 9 direct execution when no Tier 3 API LLM is configured: never discard a valid in-scope choice
-            confident = True
-            info['confidence_mode'] = 'direct_no_tier3'
-        elif token_conf is None:
-            confident = not self.require_logprobs
-            info['confidence_mode'] = 'format_and_scope_fallback' if confident else 'missing_logprobs_rejected'
+        # Always compute true threshold satisfaction honestly (never falsify confident=True below threshold)
+        if token_conf is None:
+            meets_threshold = not self.require_logprobs
+            conf_mode = 'format_and_scope_fallback' if meets_threshold else 'missing_logprobs_rejected'
         else:
-            confident = bool(float(token_conf) >= self.min_confidence)
-            info['confidence_mode'] = 'decision_token_logprobs_threshold'
+            meets_threshold = bool(float(token_conf) >= self.min_confidence)
+            conf_mode = 'decision_token_logprobs_threshold'
 
-        info['confident'] = confident
+        low_conf_override = False
+        if meets_threshold:
+            execute_allowed = True
+        elif token_conf is not None and (not has_tier3_fallback) and self.allow_low_conf_without_tier3:
+            execute_allowed = True
+            low_conf_override = True
+            conf_mode = 'direct_no_tier3_low_conf_override'
+        else:
+            execute_allowed = False
+
+        info['confident'] = meets_threshold
+        info['low_conf_override'] = low_conf_override
+        info['confidence_mode'] = conf_mode
         info['threshold'] = self.min_confidence
-        if not confident:
-            info['reason'] = f'low_confidence ({token_conf} < {self.min_confidence})'
+        if low_conf_override:
+            info['warning'] = (
+                f'low_confidence_override ({token_conf} < {self.min_confidence}, no_tier3)'
+            )
+        if not execute_allowed:
+            info['reason'] = (
+                'missing_logprobs' if token_conf is None
+                else f'low_confidence ({token_conf} < {self.min_confidence})'
+            )
             return chosen, None, False, info
 
         feat = _encode_single_link_feature(chosen, stage, state, path_ctx, step, tick, horizon)
@@ -819,6 +935,9 @@ class StageWorker:
             'status': str(status),
             'exec_ok': verdict.exec_ok,
             'step_succeeded': verdict.step_succeeded,
+            'outcome_state': verdict.outcome_state,
+            'needs_verification': verdict.needs_verification,
+            'verify_hint': verdict.verify_hint,
             'reason': verdict.reason,
             'reward': round(verdict.reward, 4),
             'new_facts': list(verdict.new_facts),
@@ -878,6 +997,17 @@ class StageWorker:
             horizon=self.max_steps_budget, focus_terms=step.focus_terms,
         )
 
+        silent_verified, verify_excerpt, verify_audit = _try_verify_silent_command(
+            client, op_id, self.paw, self.lab_hosts, self.max_steps_budget, self.stop_file,
+            link, str(status), raw, self.state,
+            curated_ids=self.curated_ids, agent_privilege=self.agent_privilege,
+            blocked_executors=self.blocked_executors,
+        )
+        if verify_audit is not None:
+            v_link, v_status, v_verdict = verify_audit
+            self.stats['total_executions'] += 1
+            self._emit_step_log(path_ctx, step, v_link, 'silent_verify', v_verdict, v_status, {'verified_ability_id': link.ability_id})
+
         is_stage3_final = (self.stage_name == 'stage3' and is_last_step_in_stage)
         verdict = self.state.evaluate_and_record(
             path_id=path_ctx.path_id,
@@ -895,12 +1025,14 @@ class StageWorker:
             stage_completed=is_last_step_in_stage,
             objective_proven=False,  # verified at Stage 3 completion below
             done=is_stage3_final,
+            silent_verified=silent_verified,
+            verify_excerpt=verify_excerpt,
         )
         self._emit_step_log(path_ctx, step, link, source, verdict, str(status), meta)
+        label = 'OK' if verdict.step_succeeded else (f'UNVERIFIED({verdict.reason})' if verdict.needs_verification else f'FAIL({verdict.reason})')
         self.log(
             f'[{self.stage_name} | {path_ctx.path_id} | {step.step_id}] ({source}) '
-            f'{link.name or link.ability_id} -> status={status} '
-            f'{"OK" if verdict.step_succeeded else "FAIL(" + verdict.reason + ")"} r={verdict.reward:+.2f}'
+            f'{link.name or link.ability_id} -> status={status} {label} r={verdict.reward:+.2f}'
         )
         return verdict, str(status), raw
 
@@ -1240,6 +1372,7 @@ def run_stage_pipelined(
     delta: float = 0.8,
     local_min_confidence: Optional[float] = None,
     require_logprobs: bool = False,
+    allow_low_conf_without_tier3: Optional[bool] = None,
     num_paths: int = 3,
     max_recon_steps: int = 3,
     max_steps_budget: int = 20,
@@ -1273,6 +1406,10 @@ def run_stage_pipelined(
     local_min_confidence = (
         getattr(_cfg, 'LLM_LOCAL_MIN_CONFIDENCE', 0.60)
         if local_min_confidence is None else float(local_min_confidence)
+    )
+    allow_low_conf = (
+        bool(getattr(_cfg, 'LLM_ALLOW_LOW_CONF_NO_TIER3', False))
+        if allow_low_conf_without_tier3 is None else bool(allow_low_conf_without_tier3)
     )
     max_api_retries = (
         getattr(_cfg, 'PIPELINE_API_MAX_RETRY', 3)
@@ -1339,8 +1476,13 @@ def run_stage_pipelined(
     # Build shared Action Selection Layer components
     rl_selector = BootstrappedDQNSelector(rl_agents, theta=theta, delta=delta) if rl_agents else None
     local_selector = (
-        LocalLLMSelector(llm_local, min_confidence=local_min_confidence, require_logprobs=require_logprobs,
-                         action_kb=grounded_kb)
+        LocalLLMSelector(
+            llm_local,
+            min_confidence=local_min_confidence,
+            require_logprobs=require_logprobs,
+            action_kb=grounded_kb,
+            allow_low_conf_without_tier3=allow_low_conf,
+        )
         if llm_local is not None else None
     )
     api_selector = ApiLLMSelector(llm_api, action_kb=grounded_kb) if llm_api is not None else None
@@ -1631,6 +1773,9 @@ class PathWorker:
             'status': str(status),
             'exec_ok': verdict.exec_ok,
             'step_succeeded': verdict.step_succeeded,
+            'outcome_state': verdict.outcome_state,
+            'needs_verification': verdict.needs_verification,
+            'verify_hint': verdict.verify_hint,
             'reason': verdict.reason,
             'reward': round(verdict.reward, 4),
             'new_facts': list(verdict.new_facts),
@@ -1692,6 +1837,22 @@ class PathWorker:
             horizon=self.max_steps_budget, focus_terms=step.focus_terms,
         )
 
+        v_started = datetime.now().isoformat(timespec='milliseconds')
+        silent_verified, verify_excerpt, verify_audit = _try_verify_silent_command(
+            client, op_id, self.paw, self.lab_hosts, self.max_steps_budget, self.stop_file,
+            link, str(status), raw, self.state,
+            curated_ids=self.curated_ids, agent_privilege=self.agent_privilege,
+            blocked_executors=self.blocked_executors,
+        )
+        if verify_audit is not None:
+            v_finished = datetime.now().isoformat(timespec='milliseconds')
+            v_link, v_status, v_verdict = verify_audit
+            self.stats['total_executions'] += 1
+            self._emit_step_log(
+                path_ctx, step, v_link, 'silent_verify', v_verdict, v_status,
+                {'verified_ability_id': link.ability_id}, v_started, v_finished,
+            )
+
         verdict = self.state.evaluate_and_record(
             path_id=path_ctx.path_id,
             path_index=path_ctx.path_index,
@@ -1711,12 +1872,14 @@ class PathWorker:
             worker_id=self.worker_id,
             started_at=started_at,
             finished_at=finished_at,
+            silent_verified=silent_verified,
+            verify_excerpt=verify_excerpt,
         )
         self._emit_step_log(path_ctx, step, link, source, verdict, str(status), meta, started_at, finished_at)
+        label = 'OK' if verdict.step_succeeded else (f'UNVERIFIED({verdict.reason})' if verdict.needs_verification else f'FAIL({verdict.reason})')
         self.log(
             f'[{self.worker_id} | {path_ctx.path_id} | {step.stage}:{step.step_id}] ({source}) '
-            f'{link.name or link.ability_id} -> status={status} '
-            f'{"OK" if verdict.step_succeeded else "FAIL(" + verdict.reason + ")"} r={verdict.reward:+.2f}'
+            f'{link.name or link.ability_id} -> status={status} {label} r={verdict.reward:+.2f}'
         )
         return verdict, str(status), raw
 
@@ -2022,6 +2185,7 @@ def run_path_parallel(
     delta: float = 0.8,
     local_min_confidence: Optional[float] = None,
     require_logprobs: bool = False,
+    allow_low_conf_without_tier3: Optional[bool] = None,
     num_paths: int = 3,
     num_workers: Optional[int] = None,
     max_recon_steps: int = 3,
@@ -2060,6 +2224,10 @@ def run_path_parallel(
     local_min_confidence = (
         getattr(_cfg, 'LLM_LOCAL_MIN_CONFIDENCE', 0.60)
         if local_min_confidence is None else float(local_min_confidence)
+    )
+    allow_low_conf = (
+        bool(getattr(_cfg, 'LLM_ALLOW_LOW_CONF_NO_TIER3', False))
+        if allow_low_conf_without_tier3 is None else bool(allow_low_conf_without_tier3)
     )
     max_api_retries = (
         getattr(_cfg, 'PIPELINE_API_MAX_RETRY', 3)
@@ -2131,8 +2299,13 @@ def run_path_parallel(
     technique_pool = TechniqueAgentPool(
         rl_selector=BootstrappedDQNSelector(rl_agents, theta=theta, delta=delta) if rl_agents else None,
         local_llm_selector=(
-            LocalLLMSelector(llm_local, min_confidence=local_min_confidence, require_logprobs=require_logprobs,
-                             action_kb=grounded_kb)
+            LocalLLMSelector(
+                llm_local,
+                min_confidence=local_min_confidence,
+                require_logprobs=require_logprobs,
+                action_kb=grounded_kb,
+                allow_low_conf_without_tier3=allow_low_conf,
+            )
             if llm_local is not None else None
         ),
         api_llm_selector=ApiLLMSelector(llm_api, action_kb=grounded_kb) if llm_api is not None else None,

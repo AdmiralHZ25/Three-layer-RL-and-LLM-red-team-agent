@@ -45,14 +45,14 @@ from red.caldera.audit import AuditChain, risk_tier
 from red.caldera.facts import extract_facts
 from red.caldera.mapping import tactic_class
 from red.caldera.memory import RunMemory
-from red.caldera.mission import DEFAULT_MISSION, MilestoneTracker, derive_subgoal
+from red.caldera.mission import DEFAULT_MISSION, MilestoneTracker, derive_subgoal, has_av_block
 from red.caldera.planner import (BATCH_MAX, CHECK_MAX_TOKENS, CHOICE_MAX_TOKENS, PLAN_MAX_TOKENS, SHORTLIST_SIZE,
                                  build_choice_prompt, build_done_prompt, build_plan_prompt, evidence_in_output,
                                  notes_text, objective_terms, parse_batch, parse_done, parse_plan, phrases_shown,
                                  relevance_score, required_phrases, shortlist)
 from red.caldera.runner import _new_facts
 from red.caldera.scope import Scope, ScopeViolation, plain_command, scope_problem
-from red.caldera.ability_memory import AbilityMemory, family_key, is_timeout_status, outcome_ok
+from red.caldera.ability_memory import AbilityMemory, command_families, family_key, is_timeout_status, outcome_ok
 from red.caldera.stage_router import StageProgress, stage_candidates, stage_links, stage_open
 
 OK_STATUS = '0'
@@ -545,11 +545,17 @@ def _run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max
             for link, link_id, status in zip(batch, link_ids, statuses):
                 raw = client.get_link_result(op_id, link_id)
                 raws.append(raw or '')
-                ok_link = ability_memory.record(link.ability_id, link.name, status, raw or '')
+                ok_link = ability_memory.record(
+                    link.ability_id, link.name, status, raw or '',
+                    tactic=getattr(link, 'tactic', ''), command=getattr(link, 'command', ''),
+                )
                 stage_gate.note_success(link.tactic, ok=ok_link)
-                if is_timeout_status(status) or 'is not recognized' in (raw or ''):
-                    # Timed out, or the command does not exist here: no sibling of this ability is tried again in this run.
+                av_blocked_link = has_av_block(raw or '')
+                if is_timeout_status(status) or 'is not recognized' in (raw or '') or av_blocked_link:
+                    # Timed out, missing command, or AV-blocked: no sibling of this ability/pattern is tried again.
                     run_families.add(family_key(link.name, fallback=link.ability_id))
+                    if av_blocked_link:
+                        run_families.update(command_families(getattr(link, 'command', '')))
                 outputs.append(memory.record(step, link, status, raw))
                 facts_before = len(memory.facts)
                 memory.add_facts(_new_facts(extract_facts(raw), own_hosts))
@@ -568,7 +574,11 @@ def _run_agentic(client, llm, objective, paw, lab_hosts, run_dir, stop_file, max
                     # ability that needs it is offered again in this run.
                     blocked.add('atomic')
                     summary['blocked'] = sorted(blocked)
-            succeeded = [raw for raw, status in zip(raws, statuses) if outcome_ok(status, raw)]
+            succeeded = [
+                raw for link, raw, status in zip(batch, raws, statuses)
+                if outcome_ok(status, raw, ability_id=link.ability_id, ability_name=link.name or '',
+                              tactic=getattr(link, 'tactic', ''), command=getattr(link, 'command', ''))
+            ]
             if succeeded:
                 for s_raw in succeeded:
                     accumulated_outputs.append(s_raw[:1000])

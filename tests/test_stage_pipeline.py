@@ -505,9 +505,14 @@ class StagePipelinedParallelismTests(unittest.TestCase):
             self.assertLess(idx_p2_s1, idx_p1_s3_done)
 
     def test_failure_feedback_loop_triggers_planner_replan_while_other_paths_continue(self):
-        links = self._catalog()
-        # Make stage2 abilities fail ONLY for the first 2 stage2 submissions (forcing path_1 to fail at stage2),
-        # then succeed for path_2, path_3, and re-planned path_4!
+        # Include extra distinct stage2 families so after path_1 hits AV blocks on 3 stage2 families,
+        # path_2 and replanned path_4 can pivot to unblocked stage2 abilities (B6 AV family blocking).
+        links = self._catalog() + [
+            _mk_link('s2_d', 'Scheduled Task Token Pivot', 'execution'),
+            _mk_link('s2_e', 'WMI Process Advance', 'defense-evasion'),
+        ]
+        # Make stage2 abilities fail ONLY for the first 3 stage2 submissions (forcing path_1 to fail at stage2),
+        # then succeed for path_2 and re-planned path_4!
         s2_calls = {'n': 0}
         lock = threading.Lock()
 
@@ -653,16 +658,28 @@ class Slides8To10PathParallelTests(unittest.TestCase):
         sel = LocalLLMSelector(low_llm, min_confidence=0.60)
 
         # With Tier 3 enabled -> low confidence escalates (confident=False)
-        _, _, conf_with_t3, _ = sel.select(links, 'stage1', state, path_ctx, step, 1, 10, has_tier3_fallback=True)
+        _, _, conf_with_t3, info_t3 = sel.select(links, 'stage1', state, path_ctx, step, 1, 10, has_tier3_fallback=True)
         self.assertFalse(conf_with_t3)
+        self.assertFalse(info_t3['confident'])
 
-        # Without Tier 3 (Checkpoint 1 / offline mode) -> executes valid in-scope choice directly (Slide 9)
-        pick, feat, conf_no_t3, info = sel.select(
+        # Without Tier 3, default strict gate STILL rejects low confidence (B7 fix)
+        _, _, conf_no_t3_strict, info_strict = sel.select(
             links, 'stage1', state, path_ctx, step, 1, 10, has_tier3_fallback=False,
         )
-        self.assertTrue(conf_no_t3)
+        self.assertFalse(conf_no_t3_strict)
+        self.assertFalse(info_strict['confident'])
+        self.assertFalse(info_strict['low_conf_override'])
+
+        # Explicit opt-in flag allows direct execution without Tier 3 while truthfully logging confident=False
+        sel_override = LocalLLMSelector(low_llm, min_confidence=0.60, allow_low_conf_without_tier3=True)
+        pick, feat, allowed_no_t3, info = sel_override.select(
+            links, 'stage1', state, path_ctx, step, 1, 10, has_tier3_fallback=False,
+        )
+        self.assertTrue(allowed_no_t3)
+        self.assertFalse(info['confident'])
+        self.assertTrue(info['low_conf_override'])
         self.assertEqual(pick.ability_id, 'a1')
-        self.assertEqual(info['confidence_mode'], 'direct_no_tier3')
+        self.assertEqual(info['confidence_mode'], 'direct_no_tier3_low_conf_override')
         self.assertIsNotNone(feat)
 
     def test_api_refusal_reframes_once_and_recovers(self):

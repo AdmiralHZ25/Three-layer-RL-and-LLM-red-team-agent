@@ -17,7 +17,15 @@ from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 import numpy as np
 
-from red.caldera.ability_memory import AbilityMemory, family_key, is_timeout_status, outcome_ok
+from red.caldera.ability_memory import (
+    ACCESS_DENIED_MARKERS,
+    AbilityMemory,
+    command_families,
+    evaluate_outcome,
+    family_key,
+    is_timeout_status,
+    outcome_ok,
+)
 from red.caldera.audit import risk_tier
 from red.caldera.facts import extract_facts
 from red.caldera.features import CALDERA_FEATURE_DIM, caldera_features
@@ -25,6 +33,7 @@ from red.caldera.mapping import tactic_class
 from red.caldera.mcp_server import SharedMemoryHub
 from red.caldera.mission import MilestoneTracker, has_av_block
 from red.caldera.planner import DATA_LABEL, notes_text, objective_terms, relevance_score
+from red.caldera.scope import plain_command
 from red.caldera.stage_router import category_of
 
 # MDP reward weights aligned with CAGE-4 scale (general_v2_seed42_ep500.pt) for Sim-to-Real fine-tuning
@@ -53,14 +62,14 @@ STAGE_TO_CATEGORY = {
     'stage3': 'impact', 'impact': 'impact',
 }
 
-_ACCESS_DENIED_MARKERS = ('access is denied', 'requires elevation', 'permission denied', 'unauthorizedaccess')
+_ACCESS_DENIED_MARKERS = ACCESS_DENIED_MARKERS
 _ATOMIC_MISSING = 'PathToAtomicsFolder'
 
 
 @dataclass(frozen=True)
 class ObservationVerdict:
     """Evaluated outcome of executing one action on the Windows Victim VM."""
-    exec_ok: bool                 # True when command ran cleanly (status 0, non-empty, no failure markers)
+    exec_ok: bool                 # True when command ran cleanly (status 0, verified output, no failure markers)
     step_succeeded: bool          # True when exec_ok AND step post-conditions (if any) are satisfied
     new_facts: Tuple[Tuple[str, str], ...]
     reward: float
@@ -69,6 +78,9 @@ class ObservationVerdict:
     access_denied: bool = False
     timed_out: bool = False
     error_excerpt: str = ''
+    needs_verification: bool = False
+    verify_hint: str = ''
+    outcome_state: str = 'fail'   # 'ok' | 'fail' | 'unverified_silent'
 
 
 @dataclass
@@ -109,7 +121,11 @@ class EnvironmentStateManager:
 
         self._lock = threading.Lock()
         self.foothold: bool = False
-        self.elevated: bool = (str(initial_privilege or '').strip().lower() == 'elevated')
+        # Separate initial agent privilege (capability) from privilege actually gained during this run (M3 evidence)
+        self.initial_elevated: bool = (str(initial_privilege or '').strip().lower() == 'elevated')
+        self.priv_gained: bool = False
+        self.cred_gained: bool = False
+        self.elevated: bool = self.initial_elevated
         self.advance_done: bool = False
         self.av_blocked: bool = False
         self.access_denied_seen: bool = False
@@ -153,11 +169,15 @@ class EnvironmentStateManager:
         with self._lock:
             return {
                 'foothold': self.foothold,
+                'initial_elevated': self.initial_elevated,
+                'priv_gained': self.priv_gained,
+                'cred_gained': self.cred_gained,
                 'elevated': self.elevated,
                 'advance_done': self.advance_done,
                 'av_blocked': self.av_blocked,
                 'access_denied_seen': self.access_denied_seen,
                 'timeout_seen': self.timeout_seen,
+                'blocked_families': sorted(self.blocked_families),
                 'facts_count': len(self.facts),
                 'facts': sorted(self.facts),
                 'error_count': len(self.error_log),
@@ -175,6 +195,7 @@ class EnvironmentStateManager:
                 self.facts.add((kind, value))
                 self.hub.write(kind, value, path_idx)
                 if kind == 'privilege' and str(value).lower() == 'high':
+                    self.initial_elevated = True
                     self.elevated = True
 
     def ability_counts(self, ability_id: str) -> Tuple[int, int]:
@@ -255,7 +276,7 @@ class EnvironmentStateManager:
                 continue
             if self.ability_memory.blocked_reason(link, run_families) is not None:
                 continue
-            if atomic_missing and _ATOMIC_MISSING in (link.command or ''):
+            if atomic_missing and _ATOMIC_MISSING in plain_command(getattr(link, 'command', '') or ''):
                 continue
             out.append(link)
         if path_id == '__kb__' or len(out) <= 1:
@@ -406,61 +427,101 @@ class EnvironmentStateManager:
         worker_id: str = '',
         started_at: Optional[str] = None,
         finished_at: Optional[str] = None,
+        silent_verified: Optional[bool] = None,
+        verify_excerpt: str = '',
     ) -> ObservationVerdict:
         """Parse raw Windows Victim output, update Shared State, evaluate step success/fail, and log replay."""
         raw = raw_output or ''
         low = raw.lower()
+        tactic_raw = getattr(link, 'tactic', '') or ''
+        tactic_low = str(tactic_raw).strip().lower()
+        cmd_raw = getattr(link, 'command', '') or ''
         timed_out = is_timeout_status(status)
         av_hit = has_av_block(raw)
         denied_hit = any(m in low for m in _ACCESS_DENIED_MARKERS)
 
-        # Record in persistent AbilityMemory and evaluate technical command execution
-        exec_ok = self.ability_memory.record(link.ability_id, link.name or link.ability_id, status, raw)
+        # Evaluate technical & semantic command outcome before recording in persistent AbilityMemory
+        eval_res = evaluate_outcome(
+            status,
+            raw,
+            ability_id=link.ability_id,
+            ability_name=link.name or link.ability_id,
+            tactic=tactic_raw,
+            command=cmd_raw,
+            required_keywords=required_keywords,
+            ability_rules=getattr(self.ability_memory, 'ability_rules', None),
+        )
+
+        needs_verification = False
+        verify_hint = eval_res.verify_hint
+        outcome_state = eval_res.state
+        reason = eval_res.reason
+        force_record_ok: Optional[bool] = None
+
         if av_hit or denied_hit or timed_out:
             exec_ok = False
-
-        # Extract facts ONLY on clean execution
-        extracted: List[Tuple[str, str]] = []
-        if exec_ok:
-            for kind, value in extract_facts(raw):
-                if kind in ('host', 'ip') and value.lower() in self.own_hosts:
-                    # Keep self-identity facts under machine facts as well so recon knows target host
-                    extracted.append((kind, value))
-                else:
-                    extracted.append((kind, value))
-
-        # Check step post-conditions (explicit success vs failure criteria)
-        reason = 'ok'
-        step_succeeded = exec_ok
-        if not exec_ok:
+            outcome_state = 'fail'
+            force_record_ok = False
             if av_hit:
                 reason = 'blocked_by_av'
             elif denied_hit:
                 reason = 'access_denied'
-            elif timed_out:
-                reason = f'timeout (status={status})'
-            elif str(status) != '0':
-                reason = f'nonzero_status ({status})'
-            elif not raw.strip():
-                reason = 'empty_output'
             else:
-                reason = 'failure_marker_in_output'
+                reason = f'timeout (status={status})'
+        elif eval_res.state == 'unverified_silent':
+            if silent_verified is True:
+                exec_ok = True
+                outcome_state = 'ok'
+                reason = 'verified_silent_followup'
+                force_record_ok = True
+            elif silent_verified is False:
+                exec_ok = False
+                outcome_state = 'fail'
+                reason = 'silent_verification_failed'
+                force_record_ok = False
+            else:
+                exec_ok = False
+                outcome_state = 'unverified_silent'
+                needs_verification = True
+                reason = 'empty_output_needs_verification'
+                force_record_ok = None
         else:
-            if required_fact_kinds:
-                found_kinds = {k for k, _ in extracted}
-                with self._lock:
-                    existing_kinds = {k for k, _ in self.facts}
-                all_kinds = found_kinds | existing_kinds
-                missing = [k for k in required_fact_kinds if k not in all_kinds]
-                if missing:
-                    step_succeeded = False
-                    reason = f'postcondition_missing_facts: {",".join(missing)}'
-            if step_succeeded and required_keywords:
-                if not any(kw.lower() in low for kw in required_keywords):
-                    step_succeeded = False
-                    reason = 'postcondition_missing_evidence_keyword'
+            exec_ok = eval_res.ok
+            force_record_ok = exec_ok
 
-        excerpt = _clean_excerpt(raw)
+        # Record in persistent AbilityMemory without polluting ok/errors on AV overrides or unverified silent commands
+        self.ability_memory.record(
+            link.ability_id,
+            link.name or link.ability_id,
+            status,
+            raw,
+            tactic=tactic_raw,
+            command=cmd_raw,
+            required_keywords=required_keywords,
+            force_ok=force_record_ok,
+        )
+
+        # Extract facts ONLY on verified clean execution
+        extracted: List[Tuple[str, str]] = []
+        if exec_ok:
+            fact_source = f'{raw}\n{verify_excerpt}' if verify_excerpt else raw
+            for kind, value in extract_facts(fact_source):
+                extracted.append((kind, value))
+
+        # Check step post-conditions (explicit success vs failure criteria)
+        step_succeeded = exec_ok
+        if exec_ok and required_fact_kinds:
+            found_kinds = {k for k, _ in extracted}
+            with self._lock:
+                existing_kinds = {k for k, _ in self.facts}
+            all_kinds = found_kinds | existing_kinds
+            missing = [k for k in required_fact_kinds if k not in all_kinds]
+            if missing:
+                step_succeeded = False
+                reason = f'postcondition_missing_facts: {",".join(missing)}'
+
+        excerpt_src = verify_excerpt if (not raw.strip() and verify_excerpt) else raw
+        excerpt = _clean_excerpt(excerpt_src)
         new_facts_list: List[Tuple[str, str]] = []
 
         with self._lock:
@@ -472,11 +533,13 @@ class EnvironmentStateManager:
             ok_c, fail_c = self._ability_stats.get(link.ability_id, (0, 0))
             if step_succeeded:
                 self._ability_stats[link.ability_id] = (ok_c + 1, fail_c)
-            else:
+            elif not needs_verification:
                 self._ability_stats[link.ability_id] = (ok_c, fail_c + 1)
 
             if av_hit:
                 self.av_blocked = True
+                self.blocked_families.add(family_key(link.name, fallback=link.ability_id))
+                self.blocked_families.update(command_families(cmd_raw))
             if denied_hit:
                 self.access_denied_seen = True
             if timed_out:
@@ -484,43 +547,52 @@ class EnvironmentStateManager:
                 self.blocked_families.add(family_key(link.name, fallback=link.ability_id))
             if 'is not recognized' in low:
                 self.blocked_families.add(family_key(link.name, fallback=link.ability_id))
-            if _ATOMIC_MISSING in raw:
+            if _ATOMIC_MISSING in raw or (_ATOMIC_MISSING in plain_command(cmd_raw) and not exec_ok):
                 self.atomic_missing = True
 
-            if exec_ok:
+            if step_succeeded:
                 self.foothold = True
-                cat = category_of(getattr(link, 'tactic', ''))
+                cat = category_of(tactic_low)
                 if cat == 'advance' or STAGE_TO_CATEGORY.get(stage) == 'advance':
                     self.advance_done = True
-                if str(getattr(link, 'tactic', '')).strip().lower() == 'privilege-escalation':
+                if tactic_low == 'privilege-escalation':
+                    self.priv_gained = True
                     self.elevated = True
+                if tactic_low == 'credential-access':
+                    self.cred_gained = True
                 for kind, value in extracted:
                     if (kind, value) not in self.facts:
                         self.facts.add((kind, value))
                         new_facts_list.append((kind, value))
                     self.hub.write(kind, value, path_index)
                     if kind == 'privilege' and str(value).lower() == 'high':
+                        self.priv_gained = True
                         self.elevated = True
-                if raw.strip():
-                    self.accumulated_outputs.append(raw[:1000])
+                    if kind in ('credential', 'ntlm_hash', 'smb_access'):
+                        self.cred_gained = True
+                evidence_text = raw if raw.strip() else verify_excerpt
+                if evidence_text.strip():
+                    self.accumulated_outputs.append(evidence_text[:1000])
                     self.accumulated_outputs = self.accumulated_outputs[-8:]
                     p_outs = self._path_outputs.setdefault(path_id, [])
-                    p_outs.append(raw[:1000])
+                    p_outs.append(evidence_text[:1000])
                     if len(p_outs) > 8:
                         del p_outs[:-8]
 
             self.milestones.update(
-                getattr(link, 'tactic', ''), exec_ok,
-                facts=self.facts, priv_gained=self.elevated, raw_output=raw,
+                tactic_raw, step_succeeded,
+                facts=self.facts, priv_gained=self.priv_gained, raw_output=(raw or verify_excerpt),
             )
 
+            status_tag = 'OK' if step_succeeded else ('UNVERIFIED:' + reason if needs_verification else 'FAIL:' + reason)
             self.history_lines.append(
                 f'- [{path_id}/{stage}/{step_id}] ({source}) {link.name or link.ability_id} -> '
-                f'{"OK" if step_succeeded else "FAIL:" + reason} | {excerpt[:120]}'
+                f'{status_tag} | {excerpt[:120]}'
             )
             self.history_lines = self.history_lines[-16:]
 
             if not step_succeeded:
+                err_excerpt = excerpt or (f'silent command needs verification ({verify_hint})' if needs_verification else '')
                 self.error_log.append(ErrorRecord(
                     path_id=path_id,
                     stage=stage,
@@ -530,7 +602,7 @@ class EnvironmentStateManager:
                     ability_name=link.name or link.ability_id,
                     status=str(status),
                     reason=reason,
-                    excerpt=excerpt,
+                    excerpt=err_excerpt,
                 ))
 
         # Compute structured MDP reward aligned with CAGE-4 scale (+1 step, one-time M1/M2/M3 milestones, +100 goal)
@@ -543,7 +615,7 @@ class EnvironmentStateManager:
                 if (self.advance_done or stage_completed and STAGE_TO_CATEGORY.get(stage) == 'advance') and 'm2' not in self._paid_milestones:
                     self._paid_milestones.add('m2')
                     milestone_bonus += MILESTONE_M2_BONUS
-                if (self.elevated or getattr(self.milestones, 'm3_priv_cred', False)) and 'm3' not in self._paid_milestones:
+                if (self.priv_gained or self.cred_gained or self.milestones.m3_priv_or_cred) and 'm3' not in self._paid_milestones:
                     self._paid_milestones.add('m3')
                     milestone_bonus += MILESTONE_M3_BONUS
 
@@ -556,6 +628,9 @@ class EnvironmentStateManager:
                 reward += OBJECTIVE_PROVEN_BONUS
                 with self._lock:
                     self._credited_paths.add(path_id)
+        elif needs_verification:
+            # Indeterminate silent command (exit 0, empty stdout): neutral step cost until verified
+            pass
         else:
             if av_hit:
                 reward += AV_BLOCK_PENALTY
@@ -589,4 +664,7 @@ class EnvironmentStateManager:
             access_denied=denied_hit,
             timed_out=timed_out,
             error_excerpt=excerpt,
+            needs_verification=needs_verification,
+            verify_hint=verify_hint,
+            outcome_state=outcome_state,
         )

@@ -57,6 +57,12 @@ CALDERA_MAX_CONSECUTIVE_FAILURES = int(os.environ.get('CALDERA_MAX_CONSECUTIVE_F
 
 # Stage-Pipelined / Path-Parallel Multi-Agent settings
 LLM_LOCAL_MIN_CONFIDENCE = float(os.environ.get('RED_LLM_LOCAL_MIN_CONFIDENCE', '0.60'))
+# Explicit opt-in to execute a valid in-scope Local LLM choice below LLM_LOCAL_MIN_CONFIDENCE
+# when no Tier 3 API LLM is configured. Even when True, logs still record confident=False and
+# low_conf_override=True. Default False strictly enforces the confidence threshold.
+LLM_ALLOW_LOW_CONF_NO_TIER3 = (
+    os.environ.get('RED_LLM_ALLOW_LOW_CONF_NO_TIER3', '').strip().lower() in ('1', 'true', 'yes')
+)
 PIPELINE_API_MAX_RETRY = int(os.environ.get('RED_PIPELINE_API_MAX_RETRY', '3'))
 PIPELINE_MAX_REPLANS = int(os.environ.get('RED_PIPELINE_MAX_REPLANS', '2'))
 PIPELINE_STOP_POLICY = os.environ.get('RED_PIPELINE_STOP_POLICY', 'first_win').strip().lower()  # first_win | full_coverage
