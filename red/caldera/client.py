@@ -194,6 +194,18 @@ class CalderaClient:
                 if ok:
                     raise
 
+    def create_ability(self, payload):
+        """POST /abilities (or PUT on 409) to register a validated ability on Caldera."""
+        ab_id = (payload or {}).get("ability_id")
+        if not ab_id:
+            raise CalderaError("ability_id is required to register an ability")
+        try:
+            return self._req("POST", "/abilities", payload)
+        except CalderaError as exc:
+            if "409" in str(exc) or "already exists" in str(exc).lower():
+                return self._req("PUT", f"/abilities/{ab_id}", payload)
+            raise
+
     # --- action (sends a command to an agent) ---
     def submit(self, op_id, pl, allowed=None):
         """POST a potential link. Refuses any ability not in the allow-list (CALDERA_ALLOWED_ABILITY_IDS, or ``allowed``

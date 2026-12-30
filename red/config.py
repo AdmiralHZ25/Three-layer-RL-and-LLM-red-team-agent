@@ -13,7 +13,7 @@ def _csv(name):
 # LLM (on-prem Ollama by default)
 LLM_BACKEND = os.environ.get('RED_LLM_BACKEND', 'auto')        # auto | ollama | endpoint | stub
 LLM_ENDPOINT = os.environ.get('RED_LLM_ENDPOINT', '')
-LLM_MODEL = os.environ.get('RED_LLM_MODEL', 'qwen3-red')        # Ollama model name (Qwen3-14B, Q2_K)
+LLM_MODEL = os.environ.get('RED_LLM_MODEL', 'cyberstrike-offsec-35b:latest')  # Ollama model name
 LLM_TIMEOUT = float(os.environ.get('RED_LLM_TIMEOUT', '180'))
 LLM_NUM_CTX = int(os.environ.get('RED_LLM_NUM_CTX', '16384'))
 LLM_NO_THINK = os.environ.get('RED_LLM_NO_THINK', '').strip().lower() not in ('', '0', 'false', 'no')  # send think:false for non-qwen3 thinking models
@@ -65,4 +65,11 @@ LLM_ALLOW_LOW_CONF_NO_TIER3 = (
 )
 PIPELINE_API_MAX_RETRY = int(os.environ.get('RED_PIPELINE_API_MAX_RETRY', '3'))
 PIPELINE_MAX_REPLANS = int(os.environ.get('RED_PIPELINE_MAX_REPLANS', '2'))
+PIPELINE_MAX_REACTIVE_DISPATCHES = int(os.environ.get('RED_PIPELINE_MAX_REACTIVE', '0'))
 PIPELINE_STOP_POLICY = os.environ.get('RED_PIPELINE_STOP_POLICY', 'first_win').strip().lower()  # first_win | full_coverage
+
+# Dynamic Command Synthesis (opt-in, fail-closed: disabled by default; requires explicit RED_ENABLE_COMMAND_SYNTH=1).
+ENABLE_COMMAND_SYNTH = (
+    os.environ.get('RED_ENABLE_COMMAND_SYNTH', '').strip().lower() in ('1', 'true', 'yes')
+)
+COMMAND_SYNTH_MAX_PER_RUN = int(os.environ.get('RED_COMMAND_SYNTH_MAX_PER_RUN', '3'))

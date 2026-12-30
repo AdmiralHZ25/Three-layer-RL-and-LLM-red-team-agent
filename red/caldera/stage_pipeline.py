@@ -33,10 +33,14 @@ from red import config as _cfg
 from red.agents.confidence import ConfidenceGate
 from red.caldera.ability_memory import OK_STATUS, evaluate_outcome, silent_verify_spec
 from red.caldera.action_kb import ActionSpaceKB, extract_technique_ids
+from red.caldera.action_registry import DynamicActionRegistry
 from red.caldera.agent_loop import HUMAN_STATUSES, offered_links
 from red.caldera.audit import AuditChain, risk_tier
+from red.caldera.command_synth import CommandSynthesizer
 from red.caldera.facts import identity_facts
 from red.caldera.mapping import tactic_class
+from red.llm.lesson_cache import LessonCache
+from red.llm.skill_router import SkillRouter
 from red.caldera.planner import (
     CHOICE_MAX_TOKENS,
     PLAN_MAX_TOKENS,
@@ -72,6 +76,7 @@ STAGE_TACTIC_WHITELISTS = {
 }
 
 _RECON_PRIORITY_KEYWORDS = (
+    'bundled', 'triage', 'snapshot', 'bundle', 'audit',
     'whoami', 'user', 'hostname', 'system', 'os', 'ipconfig', 'network', 'netstat', 'port', 'service', 'discover',
 )
 
@@ -229,6 +234,9 @@ class ReconAgent:
         def score(link):
             text = f'{link.name} {link.technique_id} {link.tactic}'.lower()
             hits = sum(1 for kw in _RECON_PRIORITY_KEYWORDS if kw in text)
+            # Prioritize high-signal bundled triage snapshots over single-command checks like bare whoami
+            if any(tag in text for tag in ('bundled', 'triage', 'snapshot', 'bundle')):
+                hits += 4
             return (-hits, (link.name or link.ability_id).lower())
         return sorted(links, key=score)
 
@@ -404,6 +412,8 @@ class KillChainPlanner:
             f'Allowed target host(s): {", ".join(lab_hosts)}',
             cti_line,
             ctx['status_line'],
+            ctx.get('asset_line', ''),
+            ctx.get('coverage_line', ''),
             ctx['notes'],
             kb_block,
             f'Design {num_paths} DISTINCT multi-step kill-chain paths (different attack vectors) so each parallel Worker executes a full path.',
@@ -435,6 +445,8 @@ class KillChainPlanner:
             f'Allowed target host(s): {", ".join(lab_hosts)}',
             f'Failed Path: {failed_path.path_id} (vector={failed_path.vector}) failed at {failed_stage}: {failed_reason}',
             ctx['status_line'],
+            ctx.get('asset_line', ''),
+            ctx.get('coverage_line', ''),
             ctx['notes'],
             ctx['error_block'],
             kb_block,
@@ -448,6 +460,44 @@ class KillChainPlanner:
         res = self.llm.complete(prompt, num_predict=max(PLAN_MAX_TOKENS, 320))
         if not res.ok:
             return _default_path(next_path_index, objective, next_path_index - 1)
+        paths = parse_kill_chain_paths(res.text, objective, num_paths=1, start_index=next_path_index)
+        return paths[0]
+
+    def plan_on_discovery(self, objective: str, event: dict, state: EnvironmentStateManager,
+                          lab_hosts: Sequence[str], next_path_index: int,
+                          action_kb: Optional[ActionSpaceKB] = None) -> KillChainPath:
+        """Reactive Coordinator: synthesize 1 focused high-priority path immediately upon a breakthrough fact."""
+        ev_kind = str((event or {}).get('kind') or 'discovery')
+        ev_val = str((event or {}).get('value') or '')
+        if self.llm is None or not hasattr(self.llm, 'complete'):
+            fallback = _default_path(next_path_index, objective, next_path_index - 1)
+            fallback.vector = f'reactive_{ev_kind}'
+            return fallback
+        ctx = state.build_llm_context('planner', f'reactive_{next_path_index}')
+        kb_block = action_kb.to_planner_prompt() if action_kb is not None else ''
+        prompt = '\n'.join(filter(None, [
+            'You are the Reactive Coordinator Planner receiving a HIGH-VALUE DISCOVERY event from a Worker.',
+            f'Mission objective: {objective}',
+            f'Allowed target host(s): {", ".join(lab_hosts)}',
+            f'Breakthrough discovery: {ev_kind} = {ev_val}',
+            ctx['status_line'],
+            ctx.get('asset_line', ''),
+            ctx.get('coverage_line', ''),
+            ctx['notes'],
+            kb_block,
+            'Create 1 FOCUSED kill-chain path that immediately capitalizes on this breakthrough discovery '
+            '(you may target unexplored tactics or jump straight to verifying objective impact).',
+            'Reply ONLY in this exact format:',
+            f'PATH {next_path_index} (reactive_{ev_kind}):',
+            'STAGE1: <targeted follow-up recon if needed>',
+            'STAGE2: <capitalize on discovery>',
+            'STAGE3: <prove objective / lab impact>',
+        ]))
+        res = self.llm.complete(prompt, num_predict=max(PLAN_MAX_TOKENS, 320))
+        if not res.ok:
+            fallback = _default_path(next_path_index, objective, next_path_index - 1)
+            fallback.vector = f'reactive_{ev_kind}'
+            return fallback
         paths = parse_kill_chain_paths(res.text, objective, num_paths=1, start_index=next_path_index)
         return paths[0]
 
@@ -524,7 +574,8 @@ class BootstrappedDQNSelector:
 def _build_worker_step_prompt(tier_label: str, path_ctx: KillChainPath, step: KillChainStep,
                               short_links, ctx: dict, stage: str, reframe_for_refusal: bool = False,
                               state: Optional[EnvironmentStateManager] = None,
-                              action_kb: Optional[ActionSpaceKB] = None) -> str:
+                              action_kb: Optional[ActionSpaceKB] = None,
+                              skill_block: str = '') -> str:
     lines = [
         f'You are the {tier_label} action selector in an authorized isolated Windows cyber-range benchmark.',
     ]
@@ -540,6 +591,12 @@ def _build_worker_step_prompt(tier_label: str, path_ctx: KillChainPath, step: Ki
         f'Current step goal: {step.goal}',
         ctx['status_line'],
     ]
+    if ctx.get('asset_line'):
+        lines.append(ctx['asset_line'])
+    if ctx.get('coverage_line'):
+        lines.append(ctx['coverage_line'])
+    if skill_block:
+        lines.append(skill_block)
     if ctx['notes']:
         lines.append(ctx['notes'])
     if ctx['error_block']:
@@ -682,16 +739,18 @@ def _try_verify_silent_command(
 
 
 class LocalLLMSelector:
-    """Tier 2: Local LLM (Ollama) with decision-token logprobs Confidence Gate + scope check."""
+    """Tier 2: Local LLM (Ollama) with on-demand Micro-Skills + decision-token logprobs Confidence Gate."""
 
     def __init__(self, llm, min_confidence: float = 0.60, require_logprobs: bool = False,
                  action_kb: Optional[ActionSpaceKB] = None,
-                 allow_low_conf_without_tier3: bool = False):
+                 allow_low_conf_without_tier3: bool = False,
+                 skill_router: Optional[SkillRouter] = None):
         self.llm = llm
         self.min_confidence = float(min_confidence)
         self.require_logprobs = bool(require_logprobs)
         self.action_kb = action_kb
         self.allow_low_conf_without_tier3 = bool(allow_low_conf_without_tier3)
+        self.skill_router = SkillRouter() if skill_router is None else skill_router
 
     def select(self, links, stage: str, state: EnvironmentStateManager, path_ctx: KillChainPath,
                step: KillChainStep, tick: int, horizon: int, has_tier3_fallback: bool = True):
@@ -703,9 +762,17 @@ class LocalLLMSelector:
                           extra_terms=step.focus_terms)
         if not short:
             return None, None, False, {'source': 'local_llm', 'reason': 'empty_shortlist', 'confident': False}
+        skill_block, skill_ids = ('', [])
+        if self.skill_router:
+            skill_block, skill_ids = self.skill_router.format_prompt_block(
+                stage=stage,
+                step_goal=step.goal,
+                state_snap=state.snapshot(),
+                error_text=ctx.get('error_block', ''),
+            )
         prompt = _build_worker_step_prompt(
             'Local LLM (Tier 2)', path_ctx, step, short, ctx, stage,
-            state=state, action_kb=self.action_kb,
+            state=state, action_kb=self.action_kb, skill_block=skill_block,
         )
         res = _call_llm_with_optional_logprobs(self.llm, prompt, CHOICE_MAX_TOKENS, want_logprobs=True)
         raw_conf = getattr(res, 'confidence', None)
@@ -713,6 +780,7 @@ class LocalLLMSelector:
         info = {
             'source': 'local_llm',
             'model': getattr(res, 'model', getattr(self.llm, 'model', '')),
+            'skills': skill_ids,
             'ok': res.ok,
             'latency_s': round(getattr(res, 'latency_s', 0.0), 4),
             'confidence': token_conf,
@@ -1338,6 +1406,7 @@ def _default_yaml_enrich_paths() -> Tuple[Path, ...]:
     """Local YAML ability files/folders used offline for optional ability description enrichment."""
     repo_root = Path(__file__).resolve().parents[2]
     candidates = (
+        repo_root / 'docs' / 'bundled_discovery_abilities.yml',
         repo_root / 'docs' / 'windows_abilities_redagent.yml',
         repo_root / 'docs' / 'lab_safe_impact_abilities.yml',
         repo_root / 'caldera' / 'plugins',
@@ -1714,6 +1783,8 @@ class PathWorker:
         agent_privilege: Optional[str] = None,
         blocked_executors=(),
         verifier_llm=None,
+        lesson_cache: Optional[LessonCache] = None,
+        command_synthesizer: Optional[CommandSynthesizer] = None,
         log=print,
     ):
         self.worker_id = worker_id
@@ -1736,6 +1807,8 @@ class PathWorker:
         self.agent_privilege = agent_privilege
         self.blocked_executors = blocked_executors
         self.verifier_llm = verifier_llm
+        self.lesson_cache = lesson_cache
+        self.command_synthesizer = command_synthesizer
         self.log = log
 
         self.stats = {
@@ -1747,10 +1820,14 @@ class PathWorker:
             'steps_failed': 0,
             'rl_attempts': 0,
             'rl_successes': 0,
+            'lesson_cache_hits': 0,
             'local_llm_attempts': 0,
             'local_llm_successes': 0,
             'api_llm_attempts': 0,
             'api_llm_successes': 0,
+            'synth_attempts': 0,
+            'synth_successes': 0,
+            'synth_promoted': 0,
             'total_executions': 0,
             'rl_by_stage': {'stage1': 0, 'stage2': 0, 'stage3': 0},
         }
@@ -1924,10 +2001,10 @@ class PathWorker:
         # TIER 1 (Slide 9 & 10): Call RL Stage <step.stage> -> Confident? -> Execute -> Fail?
         # ==================================================================
         candidates = self._get_candidates(client, op_id, path_ctx, step)
-        if not candidates:
+        if not candidates and self.command_synthesizer is None:
             return StepOutcome(False, None, reason='no_eligible_candidates', escalation_trace=['no_candidates'])
 
-        if rl_sel is not None:
+        if candidates and rl_sel is not None:
             rl_pick, rl_feat, rl_confident, rl_info = rl_sel.select(
                 candidates, step.stage, self.state, path_ctx, step, self._tick, self.max_steps_budget,
             )
@@ -1959,6 +2036,8 @@ class PathWorker:
                     f"RL({rl_info.get('stage_agent')}):not_confident("
                     f"U={rl_info.get('u_score')},tau={rl_info.get('tau')},sigma={rl_info.get('sigma')})"
                 )
+        elif not candidates:
+            trace.append('RL:no_candidates')
         else:
             trace.append('RL:disabled')
 
@@ -1966,14 +2045,55 @@ class PathWorker:
             return StepOutcome(False, None, reason='stopped', escalation_trace=trace, attempts=attempts)
 
         # ==================================================================
-        # TIER 2 (Slide 9): Call Local LLM -> Execute -> Fail?
+        # TIER 1.5 (Fast-Path LessonCache): Replay previously verified LLM win (0 tokens)
         # ==================================================================
         candidates = self._get_candidates(client, op_id, path_ctx, step)
-        if not candidates:
+        lc_sig = None
+        if self.lesson_cache is not None and candidates:
+            snap_now = self.state.snapshot()
+            lc_sig = LessonCache.caldera_signature(
+                step.stage,
+                elevated=snap_now['elevated'],
+                av_blocked=snap_now['av_blocked'],
+                foothold=snap_now['foothold'],
+                candidates=candidates,
+            )
+            cached_link = self.lesson_cache.lookup_ability(lc_sig, candidates)
+            if cached_link is not None:
+                attempts += 1
+                cached_feat = _encode_single_link_feature(
+                    cached_link, step.stage, self.state, path_ctx, step, self._tick, self.max_steps_budget,
+                )
+                try:
+                    verdict, status, raw = self._execute_and_observe(
+                        client, op_id, candidates, path_ctx, step, cached_link, cached_feat,
+                        'lesson_cache', {'source': 'lesson_cache', 'sig': lc_sig},
+                        is_last_step_in_stage, is_last_step_in_path,
+                    )
+                except ScopeViolation as exc:
+                    trace.append(f'lesson_cache:scope_violation:{exc}')
+                    last_reason = f'scope: {exc}'
+                else:
+                    if verdict.step_succeeded:
+                        self.stats['lesson_cache_hits'] += 1
+                        trace.append('lesson_cache:ok')
+                        return StepOutcome(True, 'lesson_cache', cached_link.ability_id, cached_link.name,
+                                           status, raw, verdict.reward, 'ok', trace, attempts)
+                    trace.append(f'lesson_cache:fail({verdict.reason})')
+                    last_reason = f'lesson_cache failed: {verdict.reason}'
+                    if status in HUMAN_STATUSES:
+                        return StepOutcome(False, 'lesson_cache', cached_link.ability_id, cached_link.name,
+                                           status, raw, verdict.reward, f'link status {status}', trace, attempts)
+                    candidates = self._get_candidates(client, op_id, path_ctx, step)
+
+        # ==================================================================
+        # TIER 2 (Slide 9): Call Local LLM (with Micro-Skills) -> Execute -> Fail?
+        # ==================================================================
+        if not candidates and self.command_synthesizer is None:
             return StepOutcome(False, None, reason=f'candidates_exhausted_after_RL ({last_reason})',
                                escalation_trace=trace, attempts=attempts)
 
-        if local_sel is not None:
+        if candidates and local_sel is not None:
             llm_pick, llm_feat, llm_confident, llm_info = local_sel.select(
                 candidates, step.stage, self.state, path_ctx, step, self._tick, self.max_steps_budget,
                 has_tier3_fallback=(api_sel is not None),
@@ -1992,6 +2112,8 @@ class PathWorker:
                 else:
                     if verdict.step_succeeded:
                         self.stats['local_llm_successes'] += 1
+                        if self.lesson_cache is not None and lc_sig is not None:
+                            self.lesson_cache.store_ability(lc_sig, llm_pick.ability_id)
                         trace.append('local_llm:ok')
                         return StepOutcome(True, 'local_llm', llm_pick.ability_id, llm_pick.name, status, raw,
                                            verdict.reward, 'ok', trace, attempts)
@@ -2003,6 +2125,8 @@ class PathWorker:
             else:
                 trace.append(f"local_llm:not_confident({llm_info.get('reason', 'low_conf')})")
                 last_reason = llm_info.get('reason') or last_reason
+        elif not candidates:
+            trace.append('local_llm:no_candidates')
         else:
             trace.append('local_llm:disabled')
 
@@ -2048,6 +2172,8 @@ class PathWorker:
                     continue
                 if verdict.step_succeeded:
                     self.stats['api_llm_successes'] += 1
+                    if self.lesson_cache is not None and lc_sig is not None:
+                        self.lesson_cache.store_ability(lc_sig, api_pick.ability_id)
                     trace.append(f'api_llm:ok#{retry_idx}')
                     return StepOutcome(True, 'api_llm', api_pick.ability_id, api_pick.name, status, raw,
                                        verdict.reward, 'ok', trace, attempts)
@@ -2058,6 +2184,48 @@ class PathWorker:
                                        verdict.reward, f'link status {status}', trace, attempts)
         else:
             trace.append('api_llm:disabled')
+
+        # ==================================================================
+        # TIER 4 (Opt-In Fail-Closed): Dynamic Command Synthesis -> Auto-Promote on Verified Win
+        # ==================================================================
+        if self.command_synthesizer is not None and not self._stopped():
+            ctx = self.state.build_llm_context(path_ctx.path_id, step.step_id)
+            synth_link, synth_spec, synth_info = self.command_synthesizer.synthesize_and_register(
+                client,
+                self.paw,
+                objective=path_ctx.objective,
+                stage=step.stage,
+                step_goal=step.goal,
+                ctx=ctx,
+                allowed_tactics=tuple(STAGE_TACTIC_WHITELISTS.get(step.stage, ())),
+                target_host=(self.lab_hosts[0] if self.lab_hosts else ''),
+            )
+            if synth_link is not None and synth_spec is not None:
+                self.stats['synth_attempts'] += 1
+                attempts += 1
+                synth_feat = _encode_single_link_feature(
+                    synth_link, step.stage, self.state, path_ctx, step, self._tick, self.max_steps_budget,
+                )
+                try:
+                    verdict, status, raw = self._execute_and_observe(
+                        client, op_id, [synth_link], path_ctx, step, synth_link, synth_feat,
+                        'synth_llm', synth_info, is_last_step_in_stage, is_last_step_in_path,
+                    )
+                except ScopeViolation as exc:
+                    trace.append(f'synth_llm:scope_violation:{exc}')
+                    last_reason = f'synth scope: {exc}'
+                else:
+                    if verdict.step_succeeded:
+                        self.stats['synth_successes'] += 1
+                        if self.command_synthesizer.promote(synth_spec, synth_link):
+                            self.stats['synth_promoted'] += 1
+                        trace.append('synth_llm:ok')
+                        return StepOutcome(True, 'synth_llm', synth_link.ability_id, synth_link.name,
+                                           status, raw, verdict.reward, 'ok', trace, attempts)
+                    trace.append(f'synth_llm:fail({verdict.reason})')
+                    last_reason = f'synth_llm failed: {verdict.reason}'
+            else:
+                trace.append(f"synth_llm:skipped({synth_info.get('reason')})")
 
         return StepOutcome(False, None, reason=last_reason, escalation_trace=trace, attempts=attempts)
 
@@ -2230,6 +2398,13 @@ def run_path_parallel(
     cti_clues: Sequence[str] = (),
     action_kb: Optional[ActionSpaceKB] = None,
     yaml_enrich_paths: Sequence[Path] = (),
+    lesson_cache: Optional[LessonCache] = None,
+    skill_router: Optional[SkillRouter] = None,
+    max_reactive_dispatches: Optional[int] = None,
+    enable_command_synth: Optional[bool] = None,
+    synth_max_per_run: Optional[int] = None,
+    synth_yaml_path: Optional[Path] = None,
+    action_registry: Optional[DynamicActionRegistry] = None,
     log=print,
 ) -> dict:
     """Run the Slides 8-9-10 Path-Parallel Multi-Kill-Chain RED_AGENT architecture:
@@ -2262,6 +2437,18 @@ def run_path_parallel(
     max_replans = (
         getattr(_cfg, 'PIPELINE_MAX_REPLANS', 2)
         if max_replans is None else max(int(max_replans), 0)
+    )
+    if max_reactive_dispatches is None:
+        max_reactive_dispatches = getattr(_cfg, 'PIPELINE_MAX_REACTIVE_DISPATCHES', 0)
+    max_reactive_dispatches = max(0, int(max_reactive_dispatches))
+
+    synth_enabled = (
+        bool(getattr(_cfg, 'ENABLE_COMMAND_SYNTH', False))
+        if enable_command_synth is None else bool(enable_command_synth)
+    )
+    synth_cap = (
+        getattr(_cfg, 'COMMAND_SYNTH_MAX_PER_RUN', 3)
+        if synth_max_per_run is None else max(0, int(synth_max_per_run))
     )
 
     run_dir = Path(base_run_dir)
@@ -2334,11 +2521,22 @@ def run_path_parallel(
                 require_logprobs=require_logprobs,
                 action_kb=grounded_kb,
                 allow_low_conf_without_tier3=allow_low_conf,
+                skill_router=skill_router,
             )
             if llm_local is not None else None
         ),
         api_llm_selector=ApiLLMSelector(llm_api, action_kb=grounded_kb) if llm_api is not None else None,
     )
+
+    synthesizer = None
+    if synth_enabled and (llm_local is not None or llm_api is not None) and synth_cap > 0:
+        synthesizer = CommandSynthesizer(
+            llm=llm_local or llm_api,
+            lab_hosts=lab_hosts,
+            max_per_run=synth_cap,
+            registry=action_registry,
+            persist_yaml_path=synth_yaml_path or (run_dir.parent / 'synthesized_abilities.yml'),
+        )
 
     worker_count = max(1, int(num_workers if num_workers is not None else max(len(initial_paths), 1)))
     path_queue: queue.Queue = queue.Queue()
@@ -2353,6 +2551,7 @@ def run_path_parallel(
     in_flight = len(initial_paths)
     next_path_index = max((p.path_index for p in initial_paths), default=0) + 1
     replans_used = 0
+    reactive_dispatches = 0
     completed_paths: List[KillChainPath] = []
     failed_paths: List[KillChainPath] = []
     stop_reason = 'all_paths_finished'
@@ -2385,6 +2584,8 @@ def run_path_parallel(
                 agent_privilege=agent_privilege,
                 blocked_executors=blocked_executors,
                 verifier_llm=llm_local or llm_api,
+                lesson_cache=lesson_cache,
+                command_synthesizer=synthesizer,
                 log=log,
             )
             workers.append(worker)
@@ -2393,6 +2594,24 @@ def run_path_parallel(
             t.start()
 
         # Step 4 (Slide 8 left arrow): Feedback Loop & Dynamic Planner Re-planning
+        def _drain_reactive_events() -> None:
+            nonlocal reactive_dispatches, next_path_index, in_flight
+            if stop_event.is_set() or reactive_dispatches >= max_reactive_dispatches:
+                return
+            for ev in state.pop_discovery_events():
+                if reactive_dispatches >= max_reactive_dispatches or stop_event.is_set():
+                    break
+                reactive_dispatches += 1
+                r_path = planner.plan_on_discovery(
+                    objective, ev, state, lab_hosts, next_path_index, action_kb=grounded_kb,
+                )
+                next_path_index += 1
+                all_paths.append(r_path)
+                path_queue.put(r_path)
+                in_flight += 1
+                log(f'[coordinator] reactive dispatch on {ev["kind"]}={ev["value"]}: '
+                    f'{r_path.path_id} (vector={r_path.vector}, {len(r_path.steps)} steps)')
+
         try:
             while in_flight > 0:
                 if stop_path is not None and stop_path.exists():
@@ -2403,6 +2622,7 @@ def run_path_parallel(
                     stop_reason = 'time_limit'
                     stop_event.set()
                     break
+                _drain_reactive_events()
                 try:
                     kind, path_ctx, st_name, _failed_step, payload = q_feedback.get(timeout=0.05)
                 except queue.Empty:
@@ -2424,11 +2644,13 @@ def run_path_parallel(
                             stop_path.parent.mkdir(parents=True, exist_ok=True)
                             stop_path.touch()
                         break
+                    _drain_reactive_events()
                 elif kind == 'FAILED':
                     in_flight -= 1
                     failed_paths.append(path_ctx)
                     log(f'[coordinator] Feedback Loop: {path_ctx.worker_id} FAILED {path_ctx.path_id} '
                         f'at {st_name} ({payload})')
+                    _drain_reactive_events()
                     if not stop_event.is_set() and replans_used < max_replans:
                         replans_used += 1
                         new_path = planner.replan_after_failure(
@@ -2487,13 +2709,18 @@ def run_path_parallel(
                           'stage': p.failed_stage, 'reason': p.failed_reason}
                          for p in failed_paths],
         'replans_used': replans_used,
+        'reactive_dispatches': reactive_dispatches,
         'worker_stats': {w.worker_id: dict(w.stats) for w in workers},
         'rl_attempts': sum(w.stats['rl_attempts'] for w in workers),
         'rl_successes': sum(w.stats['rl_successes'] for w in workers),
+        'lesson_cache_hits': sum(w.stats['lesson_cache_hits'] for w in workers),
         'local_llm_attempts': sum(w.stats['local_llm_attempts'] for w in workers),
         'local_llm_successes': sum(w.stats['local_llm_successes'] for w in workers),
         'api_llm_attempts': sum(w.stats['api_llm_attempts'] for w in workers),
         'api_llm_successes': sum(w.stats['api_llm_successes'] for w in workers),
+        'synth_attempts': sum(w.stats['synth_attempts'] for w in workers),
+        'synth_successes': sum(w.stats['synth_successes'] for w in workers),
+        'synth_promoted': sum(w.stats['synth_promoted'] for w in workers),
         'total_executions': sum(w.stats['total_executions'] for w in workers),
         'state_snapshot': snap,
         'action_kb': ({

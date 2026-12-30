@@ -1,0 +1,59 @@
+# RED_AGENT — Bundled High-Signal Windows Discovery Abilities (Replaces Single-Line Atomics)
+# Upload to Caldera:  python docs/upload_abilities.py --file docs/bundled_discovery_abilities.yml
+# All commands are read-only Windows system inspection / security posture audit commands.
+
+- id: a1001001-7b4d-4c21-9e11-110000000001
+  name: Windows Full Triage Snapshot (Bundled)
+  description: Single-step read-only triage gathering host, user, groups, IPv4, listening ports, and shares
+  tactic: discovery
+  technique:
+    attack_id: T1082
+    name: System Information Discovery
+  platforms:
+    windows:
+      psh:
+        command: 'Write-Output "Host Name: $env:COMPUTERNAME"; whoami; whoami /groups | Select-String "S-1-16-"; ipconfig | Select-String "IPv4"; netstat -ano | Select-String "LISTENING" | Select-Object -First 25; net share'
+      cmd:
+        command: 'hostname & whoami & ipconfig | findstr /i "IPv4" & netstat -ano | findstr /i "LISTENING" & net share'
+
+- id: a1001001-7b4d-4c21-9e11-110000000002
+  name: Network & Neighbor Discovery Bundle (Bundled)
+  description: Read-only enumeration of ARP neighbors, routing table, and visible SMB shares/hosts
+  tactic: discovery
+  technique:
+    attack_id: T1016
+    name: System Network Configuration Discovery
+  platforms:
+    windows:
+      psh:
+        command: 'arp -a; Get-NetIPAddress -AddressFamily IPv4 | Select-Object InterfaceAlias,IPAddress,PrefixLength; net view 2>$null'
+      cmd:
+        command: 'arp -a & ipconfig /all | findstr /i "Host IPv4 Subnet Gateway"'
+
+- id: a1001001-7b4d-4c21-9e11-110000000003
+  name: Security & Defender Posture Snapshot (Bundled)
+  description: Read-only check of Windows Defender and Firewall profile status for target posture awareness
+  tactic: discovery
+  technique:
+    attack_id: T1518.001
+    name: Software Discovery - Security Software Discovery
+  platforms:
+    windows:
+      psh:
+        command: 'Get-MpComputerStatus -ErrorAction SilentlyContinue | Select-Object RealTimeProtectionEnabled,AntivirusEnabled,AMServiceEnabled; Get-NetFirewallProfile -ErrorAction SilentlyContinue | Select-Object Name,Enabled'
+      cmd:
+        command: 'sc query WinDefend & netsh advfirewall show allprofiles state'
+
+- id: a1001001-7b4d-4c21-9e11-110000000004
+  name: Windows Privilege & Service Audit Bundle (Bundled)
+  description: Single-step read-only audit of user privileges, installer policy, and non-system auto-start services
+  tactic: discovery
+  technique:
+    attack_id: T1007
+    name: System Service Discovery
+  platforms:
+    windows:
+      psh:
+        command: 'whoami /priv; reg query HKLM\SOFTWARE\Policies\Microsoft\Windows\Installer /v AlwaysInstallElevated 2>$null; Get-CimInstance Win32_Service | Where-Object {$_.StartMode -eq "Auto" -and $_.PathName -and $_.PathName -notmatch "system32"} | Select-Object -First 20 Name,State,PathName'
+      cmd:
+        command: 'whoami /priv & reg query HKLM\SOFTWARE\Policies\Microsoft\Windows\Installer /v AlwaysInstallElevated 2>nul'

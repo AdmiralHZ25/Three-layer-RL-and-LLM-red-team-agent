@@ -76,6 +76,89 @@ def load_yaml_descriptions(paths: Sequence[Path]) -> Dict[str, str]:
     return descriptions
 
 
+def sync_yaml_abilities(client, yaml_paths: Sequence[Path], log=print) -> set:
+    """Auto-register missing local YAML abilities onto the Caldera server via REST API v2.
+
+    Returns the set of ability_ids present in ``yaml_paths`` (whether already installed or newly
+    uploaded) so callers can include them in ``curated_ids`` without any manual upload step.
+    """
+    all_ids: set = set()
+    entries_to_check: List[dict] = []
+    for raw_p in yaml_paths or ():
+        p = Path(raw_p)
+        if not p.exists():
+            continue
+        try:
+            data = yaml.load(p.read_text(encoding='utf-8'), Loader=_YamlLoader)
+        except Exception:
+            continue
+        items = data if isinstance(data, list) else ([data] if isinstance(data, dict) else [])
+        for ab in items:
+            if isinstance(ab, dict) and ab.get('id'):
+                aid = str(ab['id']).strip()
+                all_ids.add(aid)
+                entries_to_check.append(ab)
+
+    if not entries_to_check or not hasattr(client, 'create_ability'):
+        return all_ids
+
+    existing_ids: set = set()
+    if hasattr(client, 'list_abilities'):
+        try:
+            existing_ids = {
+                str(a.get('ability_id') or '').strip()
+                for a in (client.list_abilities() or [])
+                if isinstance(a, dict)
+            }
+        except Exception:
+            existing_ids = set()
+
+    uploaded = 0
+    for ab in entries_to_check:
+        aid = str(ab['id']).strip()
+        if aid in existing_ids:
+            continue
+        tech = ab.get('technique') or {}
+        executors = []
+        for plat, exec_map in (ab.get('platforms') or {}).items():
+            if not isinstance(exec_map, dict):
+                continue
+            for exec_name, spec in exec_map.items():
+                cmd = (spec or {}).get('command', '') if isinstance(spec, dict) else ''
+                if cmd:
+                    executors.append({
+                        'name': str(exec_name).strip(),
+                        'platform': str(plat).strip().lower(),
+                        'command': cmd,
+                        'timeout': 60,
+                    })
+        if not executors:
+            continue
+        payload = {
+            'ability_id': aid,
+            'name': str(ab.get('name') or aid).strip(),
+            'description': str(ab.get('description') or '').strip(),
+            'tactic': str(ab.get('tactic') or '').strip().lower(),
+            'technique_id': str(tech.get('attack_id') if isinstance(tech, dict) else ab.get('technique_id') or '').strip(),
+            'technique_name': str(tech.get('name') if isinstance(tech, dict) else ab.get('name') or '').strip(),
+            'executors': executors,
+            'singleton': False,
+            'repeatable': True,
+            'privilege': str(ab.get('privilege') or '').strip(),
+            'requirements': [],
+            'buckets': [str(ab.get('tactic') or '').strip().lower()],
+        }
+        try:
+            client.create_ability(payload)
+            existing_ids.add(aid)
+            uploaded += 1
+        except Exception as exc:
+            log(f'[ability-sync] skipped {aid[:8]} ({payload["name"]}): {exc}')
+    if uploaded:
+        log(f'[ability-sync] auto-registered {uploaded} local YAML ability(ies) onto Caldera')
+    return all_ids
+
+
 def load_yaml_abilities(
     yaml_paths: Sequence[Path],
     paw: str = 'paw-local',

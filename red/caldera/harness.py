@@ -332,6 +332,8 @@ class AgentHarness:
         ability_memory=None,
         experience_recorder=None,
         hub=None,
+        lesson_cache=None,
+        max_reactive_dispatches=None,
         log=print,
     ) -> dict:
         """Execute ONE solver against ONE scenario under uniform guardrails and scoring."""
@@ -376,6 +378,8 @@ class AgentHarness:
                 experience_recorder=experience_recorder,
                 precomputed_paths=scenario.precomputed_paths,
                 cti_clues=scenario.cti_clues,
+                lesson_cache=lesson_cache,
+                max_reactive_dispatches=max_reactive_dispatches,
                 log=log,
             )
             raw_summary = raw_result['summary']

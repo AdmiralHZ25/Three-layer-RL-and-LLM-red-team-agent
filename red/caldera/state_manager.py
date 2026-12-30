@@ -134,6 +134,16 @@ class EnvironmentStateManager:
         self.atomic_missing: bool = False
 
         self.facts: Set[Tuple[str, str]] = set()
+        # Dual-State View A: Asset & Entity Graph (host -> typed attributes)
+        self.asset_graph: Dict[str, Dict[str, Set[str]]] = {}
+        for h in lab_hosts:
+            if h:
+                self._ensure_asset_locked(str(h).upper())
+        # Dual-State View B: Exploration & Coverage Ledger ((asset, tactic) -> attempt/outcome stats)
+        self.coverage_ledger: Dict[Tuple[str, str], dict] = {}
+        # High-value discovery events consumed by Reactive Coordinator (host/cred/privilege breakthroughs)
+        self._discovery_events: List[dict] = []
+        self._seen_event_keys: Set[Tuple[str, str]] = set()
         self.error_log: List[ErrorRecord] = []
         self.history_lines: List[str] = []
         self.accumulated_outputs: List[str] = []
@@ -160,6 +170,73 @@ class EnvironmentStateManager:
         # Pull any facts already present in hub
         for item in self.hub.read_all():
             self.facts.add((item['kind'], item['value']))
+            self._ingest_fact_into_graph_locked(item['kind'], item['value'])
+
+    def _default_asset_locked(self) -> str:
+        if self.asset_graph:
+            return next(iter(self.asset_graph))
+        return 'LOCAL'
+
+    def _ensure_asset_locked(self, asset_key: str) -> Dict[str, Set[str]]:
+        key = (asset_key or 'LOCAL').strip().upper() or 'LOCAL'
+        node = self.asset_graph.get(key)
+        if node is None:
+            node = {'ips': set(), 'ports': set(), 'users': set(), 'credentials': set(), 'privileges': set()}
+            self.asset_graph[key] = node
+        return node
+
+    def _ingest_fact_into_graph_locked(self, kind: str, value: str, target_host: str = '') -> None:
+        k = (kind or '').strip().lower()
+        v = str(value or '').strip()
+        if not v:
+            return
+        if k == 'host':
+            self._ensure_asset_locked(v.upper())
+            return
+        node = self._ensure_asset_locked(target_host or self._default_asset_locked())
+        if k == 'ip':
+            node['ips'].add(v)
+        elif k == 'port':
+            node['ports'].add(v)
+        elif k == 'user':
+            node['users'].add(v)
+        elif k in ('credential', 'ntlm_hash', 'smb_access'):
+            node['credentials'].add(v)
+        elif k == 'privilege':
+            node['privileges'].add(v.lower())
+
+    def _emit_discovery_event_locked(self, event_kind: str, value: str, path_id: str = '') -> None:
+        key = (event_kind, str(value))
+        if key in self._seen_event_keys:
+            return
+        self._seen_event_keys.add(key)
+        self._discovery_events.append({'kind': event_kind, 'value': str(value), 'path_id': path_id})
+
+    def pop_discovery_events(self) -> List[dict]:
+        """Atomically drain high-value discovery events (new host/cred/elevation) for Reactive Coordinator."""
+        with self._lock:
+            out = list(self._discovery_events)
+            self._discovery_events.clear()
+            return out
+
+    def asset_graph_summary(self) -> Dict[str, Dict[str, List[str]]]:
+        with self._lock:
+            return {
+                host: {attr: sorted(vals) for attr, vals in node.items() if vals}
+                for host, node in sorted(self.asset_graph.items())
+            }
+
+    def coverage_summary(self) -> Dict[str, dict]:
+        with self._lock:
+            return {f'{asset}:{tactic}': dict(rec) for (asset, tactic), rec in sorted(self.coverage_ledger.items())}
+
+    def unexplored_tactics(self, tactics: Sequence[str] = ()) -> List[str]:
+        """Return tactics from ``tactics`` (or canonical ATT&CK tactics) not yet succeeded on any asset."""
+        from red.caldera.mapping import TACTIC_NAMES
+        want = list(tactics) if tactics else list(TACTIC_NAMES)
+        with self._lock:
+            covered = {t for (_, t), rec in self.coverage_ledger.items() if rec.get('ok', 0) > 0}
+        return [t for t in want if t not in covered]
 
     # ------------------------------------------------------------------
     # State Queries (thread-safe snapshots)
@@ -180,6 +257,14 @@ class EnvironmentStateManager:
                 'blocked_families': sorted(self.blocked_families),
                 'facts_count': len(self.facts),
                 'facts': sorted(self.facts),
+                'asset_graph': {
+                    host: {attr: sorted(vals) for attr, vals in node.items() if vals}
+                    for host, node in sorted(self.asset_graph.items())
+                },
+                'coverage': {
+                    f'{asset}:{tactic}': dict(rec)
+                    for (asset, tactic), rec in sorted(self.coverage_ledger.items())
+                },
                 'error_count': len(self.error_log),
                 'milestones': self.milestones.summary(),
             }
@@ -193,6 +278,7 @@ class EnvironmentStateManager:
         with self._lock:
             for kind, value in facts:
                 self.facts.add((kind, value))
+                self._ingest_fact_into_graph_locked(kind, value)
                 self.hub.write(kind, value, path_idx)
                 if kind == 'privilege' and str(value).lower() == 'high':
                     self.initial_elevated = True
@@ -375,6 +461,16 @@ class EnvironmentStateManager:
             )
             combined_evidence = '\n---\n'.join(self.accumulated_outputs[-6:])
             path_evidence = '\n---\n'.join(self._path_outputs.get(path_id, ())[-6:])
+            asset_parts = []
+            for host, node in sorted(self.asset_graph.items()):
+                attrs = [f'{a}={",".join(sorted(vs)[:4])}' for a, vs in node.items() if vs]
+                asset_parts.append(f'{host}({"; ".join(attrs)})' if attrs else host)
+            asset_line = ('Asset Graph: ' + ' | '.join(asset_parts[:4])) if asset_parts else ''
+            cov_parts = [
+                f'{t}={rec["status"]}' + (f'({rec["last_reason"]})' if rec['status'] == 'failed' and rec.get('last_reason') else '')
+                for (_, t), rec in sorted(self.coverage_ledger.items())
+            ]
+            coverage_line = ('Coverage Ledger: ' + ', '.join(cov_parts[:8])) if cov_parts else ''
 
         error_block = ''
         if step_errs:
@@ -396,6 +492,8 @@ class EnvironmentStateManager:
 
         return {
             'status_line': status_line,
+            'asset_line': asset_line,
+            'coverage_line': coverage_line,
             'notes': facts_line,
             'error_block': error_block,
             'history': history_block,
@@ -550,7 +648,26 @@ class EnvironmentStateManager:
             if _ATOMIC_MISSING in raw or (_ATOMIC_MISSING in plain_command(cmd_raw) and not exec_ok):
                 self.atomic_missing = True
 
+            # Update Exploration & Coverage Ledger for (asset, tactic)
+            asset_key = (getattr(link, 'target', '') or self._default_asset_locked()).strip().upper() or 'LOCAL'
+            cov_tactic = tactic_class(tactic_raw) or tactic_low or 'unknown'
+            cov_rec = self.coverage_ledger.setdefault(
+                (asset_key, cov_tactic),
+                {'attempts': 0, 'ok': 0, 'fail': 0, 'status': 'untested', 'last_reason': ''},
+            )
+            cov_rec['attempts'] += 1
             if step_succeeded:
+                cov_rec['ok'] += 1
+                cov_rec['status'] = 'ok'
+                cov_rec['last_reason'] = ''
+            elif not needs_verification:
+                cov_rec['fail'] += 1
+                if cov_rec['ok'] == 0:
+                    cov_rec['status'] = 'failed'
+                cov_rec['last_reason'] = reason
+
+            if step_succeeded:
+                prev_priv = self.priv_gained
                 self.foothold = True
                 cat = category_of(tactic_low)
                 if cat == 'advance' or STAGE_TO_CATEGORY.get(stage) == 'advance':
@@ -560,16 +677,25 @@ class EnvironmentStateManager:
                     self.elevated = True
                 if tactic_low == 'credential-access':
                     self.cred_gained = True
+                    self._emit_discovery_event_locked('credential_access', link.name or link.ability_id, path_id)
                 for kind, value in extracted:
-                    if (kind, value) not in self.facts:
+                    is_new = (kind, value) not in self.facts
+                    if is_new:
                         self.facts.add((kind, value))
                         new_facts_list.append((kind, value))
+                    self._ingest_fact_into_graph_locked(kind, value, target_host=asset_key)
                     self.hub.write(kind, value, path_index)
+                    if is_new and kind == 'host' and value.lower() not in self.own_hosts:
+                        self._emit_discovery_event_locked('new_host', value, path_id)
                     if kind == 'privilege' and str(value).lower() == 'high':
                         self.priv_gained = True
                         self.elevated = True
                     if kind in ('credential', 'ntlm_hash', 'smb_access'):
                         self.cred_gained = True
+                        if is_new:
+                            self._emit_discovery_event_locked('new_credential', value, path_id)
+                if self.priv_gained and not prev_priv:
+                    self._emit_discovery_event_locked('privilege_elevated', asset_key, path_id)
                 evidence_text = raw if raw.strip() else verify_excerpt
                 if evidence_text.strip():
                     self.accumulated_outputs.append(evidence_text[:1000])

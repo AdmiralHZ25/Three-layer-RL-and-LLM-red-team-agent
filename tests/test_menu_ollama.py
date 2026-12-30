@@ -54,6 +54,17 @@ class OllamaCheck(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertFalse(run_menu.check_ollama())
 
+    def test_tagged_model_name_matches_exact_tag(self):
+        with mock.patch.multiple(config, LLM_ENDPOINT='http://192.168.56.1:11434', LLM_MODEL='cyberstrike-offsec-35b:latest'), \
+                mock.patch('urllib.request.urlopen', return_value=FakeResponse({'models': [{'name': 'cyberstrike-offsec-35b:latest'}]})), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(run_menu.check_ollama())
+
+        with mock.patch.multiple(config, LLM_ENDPOINT='http://192.168.56.1:11434', LLM_MODEL='cyberstrike-offsec-35b:latest'), \
+                mock.patch('urllib.request.urlopen', return_value=FakeResponse({'models': [{'name': 'cyberstrike-offsec-35b:7b'}]})), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertFalse(run_menu.check_ollama())
+
     def test_unreachable_is_reported_as_false(self):
         with mock.patch.multiple(config, LLM_ENDPOINT='http://192.168.56.1:11434'), \
                 mock.patch('urllib.request.urlopen', side_effect=OSError('refused')), \

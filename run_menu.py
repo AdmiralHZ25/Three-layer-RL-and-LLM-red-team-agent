@@ -131,7 +131,7 @@ def check_ollama():
     except (urllib.error.URLError, OSError, ValueError) as exc:
         print(f'Ollama is not reachable at {endpoint}: {exc}')
         return False
-    has_model = any(n.split(':')[0] == model for n in names)
+    has_model = any(n == model or (':' not in model and n.split(':')[0] == model) for n in names)
     print(f"Ollama OK at {endpoint}. Model {model}: {'found' if has_model else 'NOT FOUND'}")
     return has_model
 
@@ -818,9 +818,11 @@ def run_stage_pipelined_session(client, C, agent, objective, llm_local, llm_api=
                                 stop_policy=None, num_paths=3, run_label='path_parallel',
                                 architecture='path_parallel', cti_clues=(), log=print):
     """Non-interactive launcher via AgentHarness (Inspect-style Scenario -> Guardrails -> Solver -> Purple Scorer)."""
+    from red.caldera.action_kb import sync_yaml_abilities
     from red.caldera.client import CalderaClient
     from red.caldera.experience import CalderaExperienceRecorder
     from red.caldera.harness import AgentHarness, AgentSolver, EvalScenario
+    from red.llm.lesson_cache import LessonCache
 
     run_root = ROOT / 'runs' / 'caldera'
     stop_file = run_root / 'STOP'
@@ -832,6 +834,14 @@ def run_stage_pipelined_session(client, C, agent, objective, llm_local, llm_api=
         raise ValueError('CALDERA_LAB_HOSTS is empty: set allowed lab host names/IPs in the environment first')
     C.CALDERA_PAW = agent['paw']
     client.check_paw(C.CALDERA_PAW)
+
+    # Auto-register bundled discovery & previously synthesized abilities onto Caldera (zero manual upload)
+    synced_ids = sync_yaml_abilities(
+        client,
+        [ROOT / 'docs' / 'bundled_discovery_abilities.yml', run_root / 'synthesized_abilities.yml'],
+        log=log,
+    )
+    effective_curated = (_CURATED_IDS | frozenset(synced_ids)) if _CURATED_IDS is not None else None
 
     exp_rec = CalderaExperienceRecorder(max_steps=C.CALDERA_RUN_MAX_STEPS, heads=5, bootstrap_p=0.5)
     scenario = EvalScenario(
@@ -848,7 +858,7 @@ def run_stage_pipelined_session(client, C, agent, objective, llm_local, llm_api=
         stop_policy=stop_policy or getattr(C, 'PIPELINE_STOP_POLICY', 'first_win'),
         agent_privilege=agent.get('privilege'),
         blocked_executors=tuple(C.CALDERA_BLOCKED_EXECUTORS),
-        curated_ids=_CURATED_IDS,
+        curated_ids=effective_curated,
     )
     solver = AgentSolver(
         name=f'{architecture}_{"rl_llm" if rl_agents else "full_llm"}',
@@ -868,6 +878,8 @@ def run_stage_pipelined_session(client, C, agent, objective, llm_local, llm_api=
         stop_file=stop_file,
         ability_memory=_ability_memory(C),
         experience_recorder=exp_rec,
+        lesson_cache=LessonCache(run_root / 'lesson_cache.json'),
+        max_reactive_dispatches=(C.PIPELINE_MAX_REACTIVE_DISPATCHES or 1),
         log=log,
     )
     if exp_rec.transitions:
@@ -983,7 +995,8 @@ def run_cage4_multiworker_menu():
     """Run the Slides 8-10 Path-Parallel Multi-Worker architecture directly on CybORG CAGE-4."""
     from red.simulator.cage4_sim import main as cage4_sim_main
     seed_in = input('Validation seed (30000-39999, Enter = 30000): ').strip() or '30000'
-    use_llm = input('Use local Ollama qwen3-red? (y/n, Enter = y): ').strip().lower() != 'n'
+    from red import config as C
+    use_llm = input(f'Use local Ollama {C.LLM_MODEL}? (y/n, Enter = y): ').strip().lower() != 'n'
     compare = input('Compare side-by-side with CAGE-4 baseline? (y/n, Enter = y): ').strip().lower() != 'n'
     if use_llm and not check_ollama():
         print('Ollama not ready. Cancel or re-run with n for RL-only.')

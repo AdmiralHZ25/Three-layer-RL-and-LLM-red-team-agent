@@ -34,6 +34,33 @@ class LessonCache:
     def store(self, stage, opts, candidates, chosen_opts_index):
         """Record signature -> accepted action-class name; persist to JSON if a path was given."""
         self._cache[self.signature(stage, opts, candidates)] = type(candidates[opts[chosen_opts_index]][1]).__name__
+        self._persist()
+
+    # ── Caldera ability-level fast-path cache (keyed by stage + state flags + candidate tactics) ──
+
+    @staticmethod
+    def caldera_signature(stage, *, elevated=False, av_blocked=False, foothold=False, candidates=()):
+        tactics = sorted({(getattr(c, 'tactic', '') or '').strip().lower() for c in candidates if c is not None})
+        return f"caldera|{stage}|e={int(bool(elevated))}|av={int(bool(av_blocked))}|f={int(bool(foothold))}|{','.join(tactics)}"
+
+    def lookup_ability(self, sig, candidates):
+        """Return the matching PotentialLink if its cached ability_id is currently eligible, else None."""
+        want_id = self._cache.get(sig)
+        if not want_id:
+            return None
+        for link in candidates:
+            if getattr(link, 'ability_id', None) == want_id:
+                return link
+        return None
+
+    def store_ability(self, sig, ability_id):
+        """Persist a verified LLM winning ability_id under a Caldera context signature."""
+        if not sig or not ability_id:
+            return
+        self._cache[sig] = str(ability_id)
+        self._persist()
+
+    def _persist(self):
         if self.path:
             tmp = f'{self.path}.tmp'   # str() so a pathlib.Path works too, not only a str path
             with open(tmp, 'w', encoding='utf-8') as f:
