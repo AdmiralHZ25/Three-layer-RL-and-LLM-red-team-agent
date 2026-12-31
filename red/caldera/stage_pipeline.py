@@ -77,7 +77,7 @@ STAGE_TACTIC_WHITELISTS = {
 
 _RECON_PRIORITY_KEYWORDS = (
     'bundled', 'triage', 'snapshot', 'bundle', 'audit',
-    'whoami', 'user', 'hostname', 'system', 'os', 'ipconfig', 'network', 'netstat', 'port', 'service', 'discover',
+    'whoami', 'user', 'hostname', 'system', 'ipconfig', 'network', 'netstat', 'port', 'service', 'discover',
 )
 
 _DEFAULT_VECTORS = (
@@ -234,9 +234,11 @@ class ReconAgent:
         def score(link):
             text = f'{link.name} {link.technique_id} {link.tactic}'.lower()
             hits = sum(1 for kw in _RECON_PRIORITY_KEYWORDS if kw in text)
-            # Prioritize high-signal bundled triage snapshots over single-command checks like bare whoami
-            if any(tag in text for tag in ('bundled', 'triage', 'snapshot', 'bundle')):
-                hits += 4
+            # Prioritize Windows Full Triage Snapshot first, then other bundled discovery snapshots
+            if 'triage' in text:
+                hits += 6
+            elif any(tag in text for tag in ('bundled', 'snapshot', 'bundle')):
+                hits += 3
             return (-hits, (link.name or link.ability_id).lower())
         return sorted(links, key=score)
 
@@ -1544,6 +1546,54 @@ def run_stage_pipelined(
     # Step 1a: the agent's own identity from the Caldera agent record (after recon, see _seed_identity_facts)
     recon_summary['identity_facts'] = _seed_identity_facts(make_client(), state, paw, log)
 
+    # Step 1a-check: Fail-fast if the target agent became untrusted/dead during Recon (Caldera returns 0 links)
+    try:
+        live_agent = next((a for a in (make_client().list_agents() or []) if a.get('paw') == paw), None)
+    except Exception:
+        live_agent = None
+    if isinstance(live_agent, dict) and 'trusted' in live_agent and not live_agent.get('trusted'):
+        elapsed = round(time.monotonic() - started, 3)
+        log(f'[coordinator] STOP: agent {paw} became untrusted during Recon '
+            f'(last_seen={live_agent.get("last_seen") or "unknown"}); skipping Planner/Workers.')
+        summary = {
+            'mode': 'stage_pipelined',
+            'stop_policy': stop_policy,
+            'objective': objective,
+            'objective_reached': False,
+            'winner_path': None,
+            'winner_worker': None,
+            'evidence': None,
+            'stop': 'agent_untrusted',
+            'elapsed_s': elapsed,
+            'recon': recon_summary,
+            'num_workers': 0,
+            'paths_total': 0,
+            'paths_completed': [],
+            'kill_chains_completed': [],
+            'paths_failed': [],
+            'replans_used': 0,
+            'reactive_dispatches': 0,
+            'worker_stats': {},
+            'rl_attempts': 0,
+            'rl_successes': 0,
+            'lesson_cache_hits': 0,
+            'local_llm_attempts': 0,
+            'local_llm_successes': 0,
+            'api_llm_attempts': 0,
+            'api_llm_successes': 0,
+            'synth_attempts': 0,
+            'synth_successes': 0,
+            'synth_promoted': 0,
+            'total_executions': 0,
+            'state_snapshot': state.snapshot(),
+            'action_kb': None,
+            'replay_transitions': len(experience_recorder.transitions) if experience_recorder is not None else 0,
+            'audit_head_hash': '',
+            'finished': datetime.now().isoformat(timespec='seconds'),
+        }
+        (run_dir / 'summary.json').write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding='utf-8')
+        return {'summary': summary, 'paths': [], 'state': state, 'hub': state.hub}
+
     # Step 1b: Auto-Grounded Action-Space Knowledge Base (from live Caldera abilities)
     grounded_kb = _build_grounded_action_kb(
         make_client, paw, state, recon_raw_links, curated_ids, agent_privilege,
@@ -2482,6 +2532,54 @@ def run_path_parallel(
 
     # Step 1a: the agent's own identity from the Caldera agent record (after recon, see _seed_identity_facts)
     recon_summary['identity_facts'] = _seed_identity_facts(make_client(), state, paw, log)
+
+    # Step 1a-check: Fail-fast if the target agent became untrusted/dead during Recon (Caldera returns 0 links)
+    try:
+        live_agent = next((a for a in (make_client().list_agents() or []) if a.get('paw') == paw), None)
+    except Exception:
+        live_agent = None
+    if isinstance(live_agent, dict) and 'trusted' in live_agent and not live_agent.get('trusted'):
+        elapsed = round(time.monotonic() - started, 3)
+        log(f'[coordinator] STOP: agent {paw} became untrusted during Recon '
+            f'(last_seen={live_agent.get("last_seen") or "unknown"}); skipping Planner/Workers.')
+        summary = {
+            'mode': 'path_parallel',
+            'stop_policy': stop_policy,
+            'objective': objective,
+            'objective_reached': False,
+            'winner_path': None,
+            'winner_worker': None,
+            'evidence': None,
+            'stop': 'agent_untrusted',
+            'elapsed_s': elapsed,
+            'recon': recon_summary,
+            'num_workers': 0,
+            'paths_total': 0,
+            'paths_completed': [],
+            'kill_chains_completed': [],
+            'paths_failed': [],
+            'replans_used': 0,
+            'reactive_dispatches': 0,
+            'worker_stats': {},
+            'rl_attempts': 0,
+            'rl_successes': 0,
+            'lesson_cache_hits': 0,
+            'local_llm_attempts': 0,
+            'local_llm_successes': 0,
+            'api_llm_attempts': 0,
+            'api_llm_successes': 0,
+            'synth_attempts': 0,
+            'synth_successes': 0,
+            'synth_promoted': 0,
+            'total_executions': 0,
+            'state_snapshot': state.snapshot(),
+            'action_kb': None,
+            'replay_transitions': len(experience_recorder.transitions) if experience_recorder is not None else 0,
+            'audit_head_hash': '',
+            'finished': datetime.now().isoformat(timespec='seconds'),
+        }
+        (run_dir / 'summary.json').write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding='utf-8')
+        return {'summary': summary, 'paths': [], 'state': state, 'hub': state.hub}
 
     # Step 1b: Auto-Grounded Action-Space Knowledge Base (from live Caldera abilities)
     grounded_kb = _build_grounded_action_kb(

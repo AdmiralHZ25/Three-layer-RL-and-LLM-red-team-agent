@@ -120,7 +120,68 @@ class Phase1BundledReconAndModelTests(unittest.TestCase):
         disc_links = [l for l in links if l.tactic == 'discovery' and l.executor == 'psh']
         bare_whoami = _plink('bare-1', 'Check user whoami', 'discovery', cmd='whoami')
         ranked = ReconAgent._rank_recon_links([bare_whoami] + disc_links)
-        self.assertIn('bundled', ranked[0].name.lower())
+        self.assertIn('full triage', ranked[0].name.lower())
+
+    def test_auto_pick_prefers_newest_trusted_and_rejects_all_untrusted(self):
+        import contextlib
+        import io
+        from types import SimpleNamespace
+        import run_menu
+
+        class _Client:
+            def __init__(self, agents):
+                self._agents = agents
+
+            def list_agents(self):
+                return list(self._agents)
+
+        cfg = SimpleNamespace(CALDERA_LAB_HOSTS=('192.168.56.10',), CALDERA_PAW='')
+
+        # Reproduces exact 2026-12-31 bug: oldest dead agent is index 0, newest live agent is index 2
+        mixed = [
+            {'paw': 'rgauiy', 'host': 'DESKTOP-37SB23V', 'host_ip_addrs': ['192.168.56.10'], 'trusted': False, 'last_seen': '2026-12-31T03:20:02Z'},
+            {'paw': 'jkbnyf', 'host': 'DESKTOP-37SB23V', 'host_ip_addrs': ['192.168.56.10'], 'trusted': True, 'last_seen': '2026-12-31T03:34:18Z'},
+            {'paw': 'kslags', 'host': 'DESKTOP-37SB23V', 'host_ip_addrs': ['192.168.56.10'], 'trusted': True, 'last_seen': '2026-12-31T03:49:27Z'},
+        ]
+        picked = run_menu._auto_pick_lab_agent(_Client(mixed), cfg)
+        self.assertEqual(picked['paw'], 'kslags')
+
+        # When ALL agents are untrusted=False, must fail-fast and return None (never pick dead index 0)
+        all_dead = [dict(a, trusted=False) for a in mixed]
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertIsNone(run_menu._auto_pick_lab_agent(_Client(all_dead), cfg))
+
+        # Effective lab_hosts merges verified agent hostname when env only had IP (fixes Run 4 off_scope:host)
+        eff = run_menu._effective_lab_hosts(('192.168.56.10',), picked)
+        self.assertIn('DESKTOP-37SB23V', eff)
+        self.assertIn('192.168.56.10', eff)
+
+    def test_check_paw_rejects_untrusted_agent(self):
+        client = CalderaClient(base_url='http://127.0.0.1:8888', api_key='k')
+        dead_agent = [{'paw': 'rgauiy', 'host': 'DESKTOP-37SB23V', 'host_ip_addrs': ['192.168.56.10'], 'trusted': False, 'last_seen': '03:20Z'}]
+        with mock.patch.object(config, 'CALDERA_PAW', 'rgauiy'), \
+                mock.patch.object(config, 'CALDERA_LAB_HOSTS', ('DESKTOP-37SB23V',)), \
+                mock.patch.object(client, 'list_agents', return_value=dead_agent):
+            with self.assertRaises(CalderaError) as ctx:
+                client.check_paw('rgauiy')
+            self.assertIn('untrusted', str(ctx.exception).lower())
+
+    def test_run_path_parallel_fails_fast_if_agent_becomes_untrusted_after_recon(self):
+        class _DyingClient(_StubCalderaClient):
+            def list_agents(self):
+                return [{'paw': self.paw, 'host': self.host, 'host_ip_addrs': ['192.168.56.10'], 'trusted': False, 'last_seen': '03:49Z'}]
+
+        llm = _StubLLM(lambda _: 'ACTION: 0')
+        client = _DyingClient([], lambda pl: ('0', ''))
+        with tempfile.TemporaryDirectory() as tmp:
+            res = run_path_parallel(
+                make_client=lambda: client, objective='Prove impact', paw='paw-win11',
+                lab_hosts=('DESKTOP-LAB1',), base_run_dir=Path(tmp) / 'dead_after_recon',
+                llm_local=llm, max_recon_steps=0, log=lambda *_: None,
+            )
+            self.assertEqual(res['summary']['stop'], 'agent_untrusted')
+            self.assertEqual(res['summary']['paths_total'], 0)
+            self.assertEqual(len(llm.prompts), 0)  # Planner LLM never wasted tokens!
 
     def test_auto_sync_uploads_only_missing_bundled_abilities_to_caldera(self):
         yml_path = Path(__file__).resolve().parent.parent / 'docs' / 'bundled_discovery_abilities.yml'

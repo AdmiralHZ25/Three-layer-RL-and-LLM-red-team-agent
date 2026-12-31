@@ -79,6 +79,11 @@ class CalderaClient:
         agent = next((a for a in self.list_agents() if a.get("paw") == paw), None)
         if agent is None:
             raise CalderaError(f"paw {paw} is not in the agent list of Caldera")
+        if "trusted" in agent and not agent.get("trusted"):
+            raise CalderaError(
+                f"agent {paw} ({agent.get('host') or 'unknown'}) is untrusted (trusted=False, "
+                f"last_seen={agent.get('last_seen') or 'unknown'}); Caldera offers 0 links to untrusted agents"
+            )
         lab = {h.lower() for h in config.CALDERA_LAB_HOSTS}
         seen = [agent.get("host") or ""] + list(agent.get("host_ip_addrs") or [])
         if not any(h.lower() in lab for h in seen if h):

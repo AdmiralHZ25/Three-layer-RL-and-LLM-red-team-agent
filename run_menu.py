@@ -62,12 +62,12 @@ MENU = """
     c  LLM only                   (Ollama, no RL)
     f  Multi-stage RL + LLM       (old 3-specialist pipeline: recon/advance/impact)
     i  Hierarchical RL + LLM      (new staged specialists, 500 ep, 2026-11-30)
-    m  Multi-Worker RL + LLM      (Slides 8-10 Path-Parallel + Harness on CAGE-4)
+    m  Multi-Worker RL + LLM      (Path-Parallel + Harness on CAGE-4)
     x  Custom run
 
   CALDERA EMULATION  (lab VM only, Caldera server must be running)
     g  Autonomous attack: RED agent picks each action itself (previous tactic-partitioned parallel)
-    p  Slides 8-10 Multi-Worker Kill-Chain Agent (Recon -> Planner -> 3 Path Workers + RL/LLM)
+    p  Multi-Worker Kill-Chain Agent
     h  Fine-tune RL from recorded Caldera experience
 
   CHECK
@@ -316,8 +316,28 @@ def _ask_objective():
     return text or DEFAULT_MISSION
 
 
+def _agent_is_trusted(agent) -> bool:
+    """True when Caldera considers this agent trusted/live (supports both Caldera 5.x `trusted` and legacy `status`)."""
+    if not isinstance(agent, dict):
+        return False
+    if 'trusted' in agent:
+        return bool(agent.get('trusted'))
+    return agent.get('status') == 'alive'
+
+
+def _effective_lab_hosts(configured_hosts, agent) -> tuple:
+    """Return configured lab hosts plus the verified agent's own hostname so IP-only LAB_HOSTS passes scope checks."""
+    out = [h for h in (configured_hosts or ()) if h]
+    seen = {h.lower() for h in out}
+    host = (agent.get('host') or '').strip() if isinstance(agent, dict) else ''
+    if host and host.lower() not in seen:
+        out.append(host)
+        seen.add(host.lower())
+    return tuple(out)
+
+
 def _auto_pick_lab_agent(client, C):
-    """Pick the first alive agent matching CALDERA_LAB_HOSTS (preferring CALDERA_PAW if set)."""
+    """Pick the most recently seen TRUSTED agent matching CALDERA_LAB_HOSTS (preferring CALDERA_PAW if set)."""
     agents = client.list_agents()
     if not agents:
         return None
@@ -330,11 +350,27 @@ def _auto_pick_lab_agent(client, C):
     in_lab = [a for a in agents if a.get('paw') and _in_lab(a)]
     if not in_lab:
         return None
+    trusted = [a for a in in_lab if _agent_is_trusted(a)]
     if C.CALDERA_PAW:
         match = next((a for a in in_lab if a.get('paw') == C.CALDERA_PAW), None)
         if match:
+            if not _agent_is_trusted(match):
+                print(
+                    f"CALDERA_PAW={C.CALDERA_PAW} ({match.get('host')}) is UNTRUSTED on Caldera "
+                    f"(last_seen={match.get('last_seen') or 'unknown'}). Deploy a live agent first."
+                )
+                return None
             return match
-    return next((a for a in in_lab if a.get('status') == 'alive'), None) or in_lab[0]
+    if not trusted:
+        paws = ', '.join(f"{a.get('paw')}(last_seen={a.get('last_seen') or '?'})" for a in in_lab)
+        print(
+            f"All {len(in_lab)} lab agent(s) on Caldera are UNTRUSTED/dead: {paws}. "
+            "Caldera returns 0 abilities for untrusted agents — deploy a live Sandcat agent first."
+        )
+        return None
+    # Pick the most recently seen trusted agent (never fall back to the oldest dead in_lab[0])
+    trusted.sort(key=lambda a: (str(a.get('last_seen') or ''), str(a.get('paw') or '')), reverse=True)
+    return trusted[0]
 
 
 def _load_rl_chooser():
@@ -834,11 +870,17 @@ def run_stage_pipelined_session(client, C, agent, objective, llm_local, llm_api=
         raise ValueError('CALDERA_LAB_HOSTS is empty: set allowed lab host names/IPs in the environment first')
     C.CALDERA_PAW = agent['paw']
     client.check_paw(C.CALDERA_PAW)
+    lab_hosts = _effective_lab_hosts(lab_hosts, agent)
 
-    # Auto-register bundled discovery & previously synthesized abilities onto Caldera (zero manual upload)
+    # Auto-register bundled discovery, custom lab abilities & previously synthesized abilities onto Caldera
     synced_ids = sync_yaml_abilities(
         client,
-        [ROOT / 'docs' / 'bundled_discovery_abilities.yml', run_root / 'synthesized_abilities.yml'],
+        [
+            ROOT / 'docs' / 'bundled_discovery_abilities.yml',
+            ROOT / 'docs' / 'windows_abilities_redagent.yml',
+            ROOT / 'docs' / 'lab_safe_impact_abilities.yml',
+            run_root / 'synthesized_abilities.yml',
+        ],
         log=log,
     )
     effective_curated = (_CURATED_IDS | frozenset(synced_ids)) if _CURATED_IDS is not None else None
@@ -905,7 +947,7 @@ def caldera_run_stage_pipelined():
     from red.caldera.scope import ScopeViolation
     from red.llm import make_llm, make_llm_api
 
-    print('\n=== RED TEAM MULTI-WORKER AGENT (Slides 8-10: Recon -> Planner -> 3 Path Workers -> RL/Local/API) ===')
+    print('\n=== RED TEAM MULTI-WORKER AGENT ===')
     if not C.CALDERA_URL or not C.CALDERA_API_KEY or not C.CALDERA_LAB_HOSTS:
         print('Set CALDERA_URL, CALDERA_API_KEY, and CALDERA_LAB_HOSTS first. Nothing contacted.')
         return
@@ -914,10 +956,12 @@ def caldera_run_stage_pipelined():
         return
     client = CalderaClient()
     try:
-        agent = _auto_pick_lab_agent(client, C) or _choose_agent(client)
+        agent = _auto_pick_lab_agent(client, C)
         if agent is None:
-            print('Cancelled. Nothing sent.')
+            print('Cancelled: no live trusted lab agent available on Caldera. Nothing sent.')
             return
+        print(f"  Target   : {agent.get('host')} (paw={agent['paw']}, trusted={_agent_is_trusted(agent)}, "
+              f"last_seen={agent.get('last_seen') or 'unknown'})")
         objective = _ask_objective()
         tier_in = input('Mode: 1 = Full LLM (Checkpoint 1), 2 = RL + Local LLM + API LLM (default): ').strip() or '2'
         policy_in = input('Stop policy: 1 = First-Win (default), 2 = Full Coverage (all kill chains): ').strip() or '1'

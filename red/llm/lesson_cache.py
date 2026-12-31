@@ -7,11 +7,13 @@ action-class names (see the shortcut note on ``signature``).
 """
 import json
 import os
+import threading
 
 
 class LessonCache:
     def __init__(self, path=None):
         self.path = path
+        self._lock = threading.Lock()
         self._cache = {}
         if path and os.path.exists(path):
             with open(path, 'r', encoding='utf-8') as f:
@@ -23,7 +25,8 @@ class LessonCache:
 
     def lookup(self, stage, opts, candidates):
         """Return the opts position of the stored action class, or None (cold, or action no longer legal)."""
-        want = self._cache.get(self.signature(stage, opts, candidates))
+        with self._lock:
+            want = self._cache.get(self.signature(stage, opts, candidates))
         if want is None:
             return None
         for p in range(len(opts)):
@@ -33,8 +36,9 @@ class LessonCache:
 
     def store(self, stage, opts, candidates, chosen_opts_index):
         """Record signature -> accepted action-class name; persist to JSON if a path was given."""
-        self._cache[self.signature(stage, opts, candidates)] = type(candidates[opts[chosen_opts_index]][1]).__name__
-        self._persist()
+        with self._lock:
+            self._cache[self.signature(stage, opts, candidates)] = type(candidates[opts[chosen_opts_index]][1]).__name__
+            self._persist_locked()
 
     # ── Caldera ability-level fast-path cache (keyed by stage + state flags + candidate tactics) ──
 
@@ -45,7 +49,8 @@ class LessonCache:
 
     def lookup_ability(self, sig, candidates):
         """Return the matching PotentialLink if its cached ability_id is currently eligible, else None."""
-        want_id = self._cache.get(sig)
+        with self._lock:
+            want_id = self._cache.get(sig)
         if not want_id:
             return None
         for link in candidates:
@@ -57,10 +62,11 @@ class LessonCache:
         """Persist a verified LLM winning ability_id under a Caldera context signature."""
         if not sig or not ability_id:
             return
-        self._cache[sig] = str(ability_id)
-        self._persist()
+        with self._lock:
+            self._cache[sig] = str(ability_id)
+            self._persist_locked()
 
-    def _persist(self):
+    def _persist_locked(self):
         if self.path:
             tmp = f'{self.path}.tmp'   # str() so a pathlib.Path works too, not only a str path
             with open(tmp, 'w', encoding='utf-8') as f:
