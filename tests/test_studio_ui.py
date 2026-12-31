@@ -86,6 +86,17 @@ class StudioUITests(unittest.TestCase):
         self.assertIn('kb', span_ids)
         self.assertTrue(any(sid.startswith('step_') for sid in span_ids))
 
+        # v2 Dual-Graph & Findings/Evidence views populated
+        dg = detail['dual_graph']
+        self.assertGreaterEqual(len(dg['assets']), 1)
+        self.assertEqual(len(dg['coverage']), 8)
+        self.assertTrue(any(c['status'] == 'ok' for c in dg['coverage']))
+
+        fv = detail['findings_view']
+        self.assertEqual(len(fv['findings']), 3)
+        self.assertTrue(fv['audit']['valid'])
+        self.assertTrue(any(x['skill'] for x in fv['skills_used']))
+
     def test_path_traversal_rejected(self):
         for bad in ('', '../caldera', '..\\caldera', '/etc/passwd', 'caldera__..__..__etc'):
             self.assertIsNone(load_run_detail(self.runs_root, bad), f'must reject {bad!r}')
@@ -103,7 +114,9 @@ class StudioUITests(unittest.TestCase):
                 html = r.read().decode('utf-8')
                 self.assertIn('RED_AGENT', html)
                 self.assertIn('Orchestration', html)
+                self.assertIn('Dual-Graph', html)
                 self.assertIn('Trace', html)
+                self.assertIn('Evidence &amp; Findings', html)
                 self.assertNotIn('foxconn', html.lower())
 
             # 2. Health endpoint

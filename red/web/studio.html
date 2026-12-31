@@ -3,39 +3,53 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>RED_AGENT · Thesis Studio</title>
+  <title>RED_AGENT · v2 Command Studio</title>
   <style>
     :root {
-      --bg: #0c0e14;
-      --surface: #131620;
-      --border: #232838;
-      --border-soft: #1b2030;
-      --fg: #e7ebf3;
-      --muted: #8b95ad;
+      --bg: #090b10;
+      --surface: #11141d;
+      --surface-2: #161b27;
+      --border: #23293a;
+      --border-soft: #1a2030;
+      --fg: #ecf0f8;
+      --muted: #8b96b0;
       --primary: #6366f1;
+      --primary-soft: rgba(99, 102, 241, 0.14);
       --primary-fg: #ffffff;
       --ok: #22c55e;
+      --ok-soft: rgba(34, 197, 94, 0.13);
       --rl: #10b981;
+      --cache: #14b8a6;
       --local: #38bdf8;
       --api: #a855f7;
+      --synth: #f59e0b;
       --warn: #f59e0b;
+      --warn-soft: rgba(245, 158, 11, 0.13);
       --err: #ef4444;
+      --err-soft: rgba(239, 68, 68, 0.13);
     }
     html.light {
-      --bg: #f8fafc;
+      --bg: #f4f6fa;
       --surface: #ffffff;
-      --border: #e2e8f0;
-      --border-soft: #eef2f6;
+      --surface-2: #f8fafc;
+      --border: #dde3ee;
+      --border-soft: #e9eef5;
       --fg: #0f172a;
       --muted: #64748b;
       --primary: #4f46e5;
+      --primary-soft: rgba(79, 70, 229, 0.10);
       --primary-fg: #ffffff;
       --ok: #16a34a;
+      --ok-soft: rgba(22, 163, 74, 0.10);
       --rl: #059669;
+      --cache: #0d9488;
       --local: #0284c7;
       --api: #9333ea;
+      --synth: #d97706;
       --warn: #d97706;
+      --warn-soft: rgba(217, 119, 6, 0.10);
       --err: #dc2626;
+      --err-soft: rgba(220, 38, 38, 0.10);
     }
     * { box-sizing: border-box; }
     body {
@@ -43,14 +57,18 @@
       background: var(--bg);
       color: var(--fg);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
-      font-size: 14px;
-      line-height: 1.45;
+      font-size: 13.5px;
+      line-height: 1.48;
       -webkit-font-smoothing: antialiased;
     }
     .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .muted { color: var(--muted); }
+    .hidden { display: none !important; }
+
+    /* Top Command Bar */
     header {
       border-bottom: 1px solid var(--border);
-      padding: 12px 22px;
+      padding: 11px 22px;
       display: flex;
       flex-wrap: wrap;
       align-items: center;
@@ -59,11 +77,22 @@
       background: var(--bg);
       position: sticky;
       top: 0;
-      z-index: 10;
+      z-index: 20;
     }
-    .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 14px; }
-    .dot { width: 9px; height: 9px; border-radius: 999px; display: inline-block; flex-shrink: 0; }
-    .muted { color: var(--muted); }
+    .brand { display: flex; align-items: center; gap: 9px; font-weight: 700; font-size: 14px; letter-spacing: 0.01em; }
+    .brand-tag {
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--primary-soft);
+      color: var(--primary);
+      border: 1px solid var(--border);
+    }
+    .dot { width: 8px; height: 8px; border-radius: 999px; display: inline-block; flex-shrink: 0; }
+    .dot-pulse { animation: livePulse 1.6s ease-in-out infinite; }
+    @keyframes livePulse { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
+
     .pill-switch {
       display: inline-flex;
       padding: 3px;
@@ -76,19 +105,20 @@
       border: none;
       background: transparent;
       color: var(--muted);
-      padding: 5px 16px;
+      padding: 5px 14px;
       border-radius: 999px;
       font-size: 12px;
       font-weight: 500;
       cursor: pointer;
+      transition: background 120ms, color 120ms;
     }
     .pill-switch button.active {
-      background: var(--bg);
-      color: var(--fg);
+      background: var(--primary);
+      color: var(--primary-fg);
     }
-    .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; }
+    .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; font-size: 12px; }
     select, button.ctrl {
-      background: transparent;
+      background: var(--surface);
       color: var(--fg);
       border: 1px solid var(--border);
       border-radius: 8px;
@@ -96,41 +126,110 @@
       font-size: 12px;
       cursor: pointer;
     }
+    select { max-width: 280px; }
     select option { background: var(--surface); color: var(--fg); }
     button.btn-primary {
       background: var(--primary);
       color: var(--primary-fg);
       border: 1px solid var(--primary);
       border-radius: 8px;
-      padding: 6px 13px;
+      padding: 6px 12px;
       font-size: 12px;
-      font-weight: 500;
+      font-weight: 600;
       cursor: pointer;
     }
+    button.btn-live {
+      background: var(--surface);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    button.btn-live.on {
+      background: var(--ok-soft);
+      color: var(--ok);
+      border-color: var(--ok);
+    }
     button.btn-danger {
-      background: transparent;
+      background: var(--err-soft);
       color: var(--err);
       border: 1px solid var(--err);
       border-radius: 8px;
       padding: 6px 10px;
       font-size: 12px;
-      font-weight: 500;
+      font-weight: 600;
       cursor: pointer;
     }
-    main { max-width: 1120px; margin: 0 auto; padding: 24px 20px; }
-    .hidden { display: none !important; }
 
-    /* View 1: Minimal Orchestration Canvas */
+    main { max-width: 1240px; margin: 0 auto; padding: 18px 20px 34px; }
+
+    /* Top KPI Telemetry Strip */
+    .kpi-strip {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+    @media (max-width: 900px) { .kpi-strip { grid-template-columns: repeat(2, 1fr); } }
+    .kpi {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 11px 14px;
+    }
+    .kpi-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+    .kpi-val { font-size: 17px; font-weight: 700; margin-top: 3px; }
+    .kpi-sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    /* Panels & Cards */
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px;
+    }
+    .panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .panel-title { font-size: 13px; font-weight: 700; letter-spacing: 0.02em; margin: 0; }
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 9px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--fg);
+    }
+    .chip.ok { background: var(--ok-soft); border-color: var(--ok); color: var(--ok); }
+    .chip.err { background: var(--err-soft); border-color: var(--err); color: var(--err); }
+    .chip.warn { background: var(--warn-soft); border-color: var(--warn); color: var(--warn); }
+    .chip.primary { background: var(--primary-soft); border-color: var(--primary); color: var(--primary); }
+
+    /* View 1: Orchestration Canvas */
     .canvas-wrap {
       border: 1px solid var(--border);
       border-radius: 16px;
       background-color: var(--surface);
       background-image: radial-gradient(var(--border) 1px, transparent 1px);
       background-size: 20px 20px;
-      padding: 24px;
+      padding: 20px;
       overflow-x: auto;
     }
-    .canvas-svg { width: 100%; min-width: 660px; height: auto; display: block; }
+    .canvas-svg { width: 100%; min-width: 720px; height: auto; display: block; }
     .g-node { cursor: pointer; transition: opacity 140ms ease; }
     .g-node:hover { opacity: 0.88; }
     @keyframes softPulse {
@@ -144,8 +243,11 @@
       align-items: center;
       justify-content: space-between;
       gap: 12px;
-      margin-top: 16px;
-      padding: 0 4px;
+      margin-top: 12px;
+      padding: 10px 14px;
+      border-radius: 10px;
+      background: var(--surface);
+      border: 1px solid var(--border);
       font-size: 12px;
     }
     .link-btn {
@@ -158,107 +260,140 @@
       padding: 0;
     }
 
-    /* View 2: Minimal Detail Trace */
-    .trace-layout {
+    /* View 2: Dual-Graph (Asset Graph + Coverage Matrix) */
+    .dual-grid {
       display: grid;
-      grid-template-columns: 5fr 7fr;
-      gap: 24px;
+      grid-template-columns: 7fr 5fr;
+      gap: 16px;
     }
-    @media (max-width: 860px) {
-      .trace-layout { grid-template-columns: 1fr; }
+    @media (max-width: 960px) { .dual-grid { grid-template-columns: 1fr; } }
+    .graph-canvas {
+      border: 1px solid var(--border-soft);
+      border-radius: 12px;
+      background-color: var(--bg);
+      background-image: radial-gradient(var(--border) 1px, transparent 1px);
+      background-size: 18px 18px;
+      padding: 10px;
+      min-height: 320px;
+      overflow-x: auto;
     }
-    .trace-rail {
-      border-right: 1px solid var(--border);
-      padding-right: 18px;
-    }
-    @media (max-width: 860px) {
-      .trace-rail { border-right: none; padding-right: 0; border-bottom: 1px solid var(--border); padding-bottom: 16px; }
-    }
-    .rail-head {
-      display: flex;
-      justify-content: space-between;
+    .asset-detail {
+      margin-top: 12px;
+      padding: 12px;
+      border-radius: 10px;
+      background: var(--surface-2);
+      border: 1px solid var(--border-soft);
       font-size: 12px;
-      padding-bottom: 10px;
-      margin-bottom: 8px;
-      border-bottom: 1px solid var(--border);
     }
+    .cov-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+    .cov-card {
+      background: var(--surface-2);
+      border: 1px solid var(--border-soft);
+      border-left: 3px solid var(--border);
+      border-radius: 9px;
+      padding: 9px 11px;
+    }
+    .cov-card.ok { border-left-color: var(--ok); }
+    .cov-card.failed { border-left-color: var(--err); }
+    .cov-name { font-size: 12px; font-weight: 600; text-transform: capitalize; }
+    .cov-meta { font-size: 11px; color: var(--muted); margin-top: 3px; }
+    .milestone-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+
+    /* View 3: Trace */
+    .filter-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+    .filter-pill {
+      background: var(--surface);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 3px 10px;
+      font-size: 11.5px;
+      cursor: pointer;
+    }
+    .filter-pill.active { background: var(--primary-soft); color: var(--primary); border-color: var(--primary); font-weight: 600; }
+    .trace-layout { display: grid; grid-template-columns: 5fr 7fr; gap: 18px; }
+    @media (max-width: 860px) { .trace-layout { grid-template-columns: 1fr; } }
+    .trace-rail {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 12px;
+      max-height: 580px;
+      overflow-y: auto;
+    }
+    .rail-head { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 10px; padding: 0 4px; }
     .span-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
-      padding: 8px 10px;
+      gap: 8px;
+      padding: 7px 10px;
       border-radius: 8px;
-      font-size: 12px;
       cursor: pointer;
-    }
-    .span-row:hover { background: var(--surface); }
-    .span-row.active { background: var(--surface); font-weight: 600; }
-    .span-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
-    .span-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-    .insp-head {
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
-      align-items: baseline;
-      gap: 10px;
-      margin-bottom: 14px;
-    }
-    .insp-title { font-size: 16px; font-weight: 600; margin: 0; }
-    .insp-sub { font-size: 12px; color: var(--muted); margin: 4px 0 0; }
-    .status-chip {
       font-size: 12px;
-      font-weight: 500;
-      padding: 3px 10px;
-      border-radius: 999px;
+      border: 1px solid transparent;
+      margin-bottom: 2px;
+    }
+    .span-row:hover { background: var(--surface-2); }
+    .span-row.active { background: var(--primary-soft); border-color: var(--primary); }
+    .span-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .span-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .insp-panel {
       background: var(--surface);
       border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px;
     }
-    .sub-tabs {
-      display: flex;
-      gap: 20px;
-      border-bottom: 1px solid var(--border);
-      margin-bottom: 16px;
-    }
+    .insp-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 10px; margin-bottom: 12px; }
+    .insp-title { font-size: 15.5px; font-weight: 700; margin: 0; }
+    .insp-sub { font-size: 12px; color: var(--muted); margin: 3px 0 0; }
+    .sub-tabs { display: flex; gap: 18px; border-bottom: 1px solid var(--border); margin-bottom: 14px; }
     .sub-tabs button {
-      background: none;
-      border: none;
-      border-bottom: 2px solid transparent;
-      color: var(--muted);
-      padding: 0 0 8px;
-      font-size: 12px;
-      font-weight: 500;
-      cursor: pointer;
+      background: none; border: none; border-bottom: 2px solid transparent;
+      color: var(--muted); padding: 0 0 8px; font-size: 12px; font-weight: 600; cursor: pointer;
     }
-    .sub-tabs button.active {
-      color: var(--fg);
-      border-bottom-color: var(--primary);
-    }
-    .metrics-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
-      gap: 10px;
-      margin-bottom: 14px;
-    }
-    .metric-card {
-      background: var(--surface);
-      border: 1px solid var(--border-soft);
-      border-radius: 10px;
-      padding: 10px 12px;
-      font-size: 12px;
-    }
-    .metric-val { font-size: 14px; font-weight: 600; margin-top: 4px; }
+    .sub-tabs button.active { color: var(--fg); border-bottom-color: var(--primary); }
+    .metrics-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 9px; margin-bottom: 12px; }
+    .metric-card { background: var(--surface-2); border: 1px solid var(--border-soft); border-radius: 9px; padding: 9px 11px; font-size: 11.5px; }
+    .metric-val { font-size: 13.5px; font-weight: 700; margin-top: 3px; }
     pre.box {
-      background: var(--surface);
+      background: var(--bg);
       border: 1px solid var(--border-soft);
       border-radius: 10px;
-      padding: 14px;
+      padding: 12px;
       font-size: 12px;
       white-space: pre-wrap;
       overflow-x: auto;
       margin: 0;
     }
+
+    /* View 4: Evidence & Findings */
+    .findings-grid { display: grid; grid-template-columns: 5fr 7fr; gap: 16px; }
+    @media (max-width: 860px) { .findings-grid { grid-template-columns: 1fr; } }
+    .finding-item {
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: var(--surface-2);
+      border: 1px solid var(--border-soft);
+      cursor: pointer;
+      margin-bottom: 8px;
+    }
+    .finding-item.active { border-color: var(--ok); background: var(--ok-soft); }
+    .evidence-quote {
+      background: var(--bg);
+      border: 1px solid var(--ok);
+      border-left: 4px solid var(--ok);
+      border-radius: 10px;
+      padding: 13px;
+      font-size: 12px;
+      white-space: pre-wrap;
+      margin: 10px 0 14px;
+    }
+    .mini-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
     .empty-state {
       text-align: center;
       padding: 64px 20px;
@@ -271,18 +406,23 @@
 <body>
   <header>
     <div class="brand">
-      <span class="dot" style="background: var(--primary);"></span>
+      <span id="live-dot" class="dot" style="background: var(--primary);"></span>
       <span>RED_AGENT</span>
-      <span class="muted" style="font-weight: 400;">/ Thesis Studio</span>
+      <span class="brand-tag">v2 Studio</span>
     </div>
 
     <div class="pill-switch" role="tablist">
       <button id="tab-orch" class="active" onclick="setView('orch')">Orchestration</button>
+      <button id="tab-graph" onclick="setView('graph')">Dual-Graph</button>
       <button id="tab-trace" onclick="setView('trace')">Trace</button>
+      <button id="tab-evidence" onclick="setView('evidence')">Evidence &amp; Findings</button>
     </div>
 
     <div class="controls">
       <select id="run-select" onchange="loadSelectedRun()" class="mono" aria-label="Select Run"></select>
+      <button id="btn-live" class="btn-live" onclick="toggleLive()" title="Auto-refresh every 2s">
+        <span class="dot" style="background: currentColor;"></span>Live
+      </button>
       <button id="btn-play" class="btn-primary" onclick="toggleReplay()">▶ Replay</button>
       <button class="ctrl" onclick="refreshRuns()" title="Refresh runs">↻</button>
       <button class="ctrl" onclick="toggleTheme()" title="Toggle theme">◐</button>
@@ -292,158 +432,283 @@
 
   <main>
     <div id="empty-box" class="empty-state hidden">
-      No runs found in <span class="mono">runs/</span> yet. Run <span class="mono">python run_menu.py</span> (option <span class="mono">p</span>) or <span class="mono">python tests/test_harness.py</span>, then click ↻.
+      No runs found in <span class="mono">runs/</span> yet. Run <span class="mono">python run_menu.py</span> (option <span class="mono">p</span>) or <span class="mono">python -m unittest tests.test_studio_ui</span>, then click ↻.
     </div>
 
-    <!-- VIEW 1: ORCHESTRATION GRAPH -->
-    <section id="view-orch">
-      <div class="canvas-wrap">
-        <svg viewBox="0 0 820 420" class="canvas-svg" role="img" aria-label="Multi-Agent Orchestration Graph">
-          <defs>
-            <marker id="arr" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5" markerHeight="5" orient="auto">
-              <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="var(--muted)" />
-            </marker>
-            <marker id="arr-warn" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5" markerHeight="5" orient="auto">
-              <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="var(--warn)" />
-            </marker>
-          </defs>
-
-          <!-- Smooth Bezier Edges -->
-          <path d="M 410 66 C 410 86, 410 86, 410 104" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#arr)" />
-          <path d="M 355 156 C 355 186, 175 174, 175 206" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#arr)" />
-          <path d="M 410 156 C 410 182, 410 182, 410 206" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#arr)" />
-          <path d="M 465 156 C 465 186, 645 174, 645 206" fill="none" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#arr)" />
-
-          <!-- Feedback Loop -->
-          <path d="M 95 236 C 28 236, 28 132, 308 132" fill="none" stroke="var(--warn)" stroke-width="1.4" stroke-dasharray="4,4" marker-end="url(#arr-warn)" />
-          <text id="lbl-replan" x="44" y="122" fill="var(--warn)" font-size="12">Re-plan (0)</text>
-
-          <!-- Worker -> Pool -->
-          <path d="M 175 266 C 175 294, 210 298, 250 320" fill="none" stroke="var(--muted)" stroke-width="1.3" stroke-dasharray="3,4" marker-end="url(#arr)" />
-          <path d="M 410 266 C 410 292, 410 296, 410 320" fill="none" stroke="var(--muted)" stroke-width="1.3" stroke-dasharray="3,4" marker-end="url(#arr)" />
-          <path d="M 645 266 C 645 294, 610 298, 570 320" fill="none" stroke="var(--muted)" stroke-width="1.3" stroke-dasharray="3,4" marker-end="url(#arr)" />
-
-          <!-- Recon -->
-          <g id="n-recon" class="g-node" onclick="inspectNode('recon')">
-            <rect class="node-box" x="320" y="16" width="180" height="50" rx="12" fill="var(--bg)" stroke="var(--border)" stroke-width="1.5" />
-            <circle cx="342" cy="41" r="4.5" fill="var(--ok)" />
-            <text x="356" y="37" fill="var(--fg)" font-size="13" font-weight="600">Recon</text>
-            <text id="sub-recon" x="356" y="54" fill="var(--muted)" font-size="12">0 steps · 0 facts</text>
-          </g>
-
-          <!-- Planner -->
-          <g id="n-planner" class="g-node" onclick="inspectNode('planner')">
-            <rect class="node-box" x="305" y="106" width="210" height="50" rx="12" fill="var(--bg)" stroke="var(--primary)" stroke-width="1.8" />
-            <circle cx="327" cy="131" r="4.5" fill="var(--primary)" />
-            <text x="341" y="127" fill="var(--fg)" font-size="13" font-weight="600">Planner LLM</text>
-            <text id="sub-planner" x="341" y="144" fill="var(--muted)" font-size="12">3 paths</text>
-          </g>
-
-          <!-- Workers 1..3 -->
-          <g id="n-w0" class="g-node" onclick="inspectNode('w0')">
-            <rect class="node-box" x="95" y="208" width="160" height="58" rx="12" fill="var(--bg)" stroke="var(--border)" stroke-width="1.5" />
-            <circle id="dot-w0" cx="115" cy="228" r="4.5" fill="var(--ok)" />
-            <text id="name-w0" x="128" y="232" fill="var(--fg)" font-size="13" font-weight="600">Worker 1</text>
-            <text id="sub-w0" x="112" y="252" fill="var(--muted)" font-size="12">—</text>
-          </g>
-          <g id="n-w1" class="g-node" onclick="inspectNode('w1')">
-            <rect class="node-box" x="330" y="208" width="160" height="58" rx="12" fill="var(--bg)" stroke="var(--border)" stroke-width="1.5" />
-            <circle id="dot-w1" cx="350" cy="228" r="4.5" fill="var(--ok)" />
-            <text id="name-w1" x="363" y="232" fill="var(--fg)" font-size="13" font-weight="600">Worker 2</text>
-            <text id="sub-w1" x="347" y="252" fill="var(--muted)" font-size="12">—</text>
-          </g>
-          <g id="n-w2" class="g-node" onclick="inspectNode('w2')">
-            <rect class="node-box" x="565" y="208" width="160" height="58" rx="12" fill="var(--bg)" stroke="var(--border)" stroke-width="1.5" />
-            <circle id="dot-w2" cx="585" cy="228" r="4.5" fill="var(--ok)" />
-            <text id="name-w2" x="598" y="232" fill="var(--fg)" font-size="13" font-weight="600">Worker 3</text>
-            <text id="sub-w2" x="582" y="252" fill="var(--muted)" font-size="12">—</text>
-          </g>
-
-          <!-- Shared Technique Pool -->
-          <g id="n-pool" class="g-node" onclick="inspectNode('pool')">
-            <rect class="node-box" x="108" y="322" width="604" height="76" rx="16" fill="var(--bg)" stroke="var(--border)" stroke-width="1.5" stroke-dasharray="5,5" />
-            <text id="sub-pool" x="410" y="344" text-anchor="middle" fill="var(--muted)" font-size="12">Technique Agent Pool</text>
-            <rect x="132" y="356" width="102" height="30" rx="8" fill="var(--surface)" stroke="var(--rl)" stroke-width="1.3" />
-            <text x="183" y="375" text-anchor="middle" fill="var(--fg)" font-size="12">RL Stage 1</text>
-            <rect x="246" y="356" width="102" height="30" rx="8" fill="var(--surface)" stroke="var(--rl)" stroke-width="1.3" />
-            <text x="297" y="375" text-anchor="middle" fill="var(--fg)" font-size="12">RL Stage 2</text>
-            <rect x="360" y="356" width="102" height="30" rx="8" fill="var(--surface)" stroke="var(--rl)" stroke-width="1.3" />
-            <text x="411" y="375" text-anchor="middle" fill="var(--fg)" font-size="12">RL Stage 3</text>
-            <rect x="474" y="356" width="106" height="30" rx="8" fill="var(--surface)" stroke="var(--local)" stroke-width="1.3" />
-            <text id="lbl-local" x="527" y="375" text-anchor="middle" fill="var(--fg)" font-size="12">Local LLM</text>
-            <rect x="592" y="356" width="96" height="30" rx="8" fill="var(--surface)" stroke="var(--api)" stroke-width="1.3" />
-            <text id="lbl-api" x="640" y="375" text-anchor="middle" fill="var(--fg)" font-size="12">API LLM</text>
-          </g>
-        </svg>
-      </div>
-
-      <div class="quiet-bar">
-        <div style="display:flex; align-items:center; gap:8px; min-width:0;">
-          <strong id="bar-title">Planner LLM</strong>
-          <span class="muted">·</span>
-          <span id="bar-desc" class="muted">Select a run to inspect live orchestration.</span>
+    <div id="workspace">
+      <!-- Top Telemetry KPI Strip -->
+      <section class="kpi-strip">
+        <div class="kpi">
+          <div class="kpi-label">Objective &amp; Chains</div>
+          <div id="kpi-chains" class="kpi-val">—</div>
+          <div id="kpi-stop" class="kpi-sub mono">stop: —</div>
         </div>
-        <div style="display:flex; align-items:center; gap:16px;" class="mono muted">
-          <span id="bar-chains">0 chains</span>
-          <span id="bar-rl" style="color: var(--rl);">0.0% RL</span>
-          <span id="bar-time">0.000s</span>
-          <button class="link-btn" onclick="setView('trace')">Inspect trace →</button>
+        <div class="kpi">
+          <div class="kpi-label">0-Token Offload (RL + Cache)</div>
+          <div id="kpi-offload" class="kpi-val" style="color: var(--rl);">0.0%</div>
+          <div id="kpi-offload-sub" class="kpi-sub mono">RL 0 · Cache 0</div>
         </div>
-      </div>
-    </section>
+        <div class="kpi">
+          <div class="kpi-label">Executions &amp; Time</div>
+          <div id="kpi-execs" class="kpi-val mono">0</div>
+          <div id="kpi-time" class="kpi-sub mono">elapsed 0.000s</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Adaptive Planning</div>
+          <div id="kpi-adapt" class="kpi-val mono">0 / 0</div>
+          <div id="kpi-adapt-sub" class="kpi-sub mono">Replan 0 · Reactive 0 · Synth 0</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Cryptographic Audit</div>
+          <div id="kpi-audit" class="kpi-val">—</div>
+          <div id="kpi-hash" class="kpi-sub mono">SHA-256: —</div>
+        </div>
+      </section>
 
-    <!-- VIEW 2: DETAIL TRACE -->
-    <section id="view-trace" class="hidden">
-      <div class="trace-layout">
-        <div class="trace-rail">
-          <div class="rail-head">
-            <strong style="color: var(--fg);">Execution Steps</strong>
-            <span id="rail-meta" class="mono muted">—</span>
+      <!-- VIEW 1: ORCHESTRATION GRAPH -->
+      <section id="view-orch">
+        <div class="canvas-wrap">
+          <svg viewBox="0 0 880 430" class="canvas-svg" role="img" aria-label="Multi-Agent Orchestration Graph">
+            <defs>
+              <marker id="arr" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+                <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="var(--muted)" />
+              </marker>
+              <marker id="arr-warn" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+                <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="var(--warn)" />
+              </marker>
+              <marker id="arr-ok" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+                <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="var(--ok)" />
+              </marker>
+            </defs>
+
+            <!-- Edges -->
+            <path d="M 440 66 C 440 86, 440 86, 440 104" fill="none" stroke="var(--muted)" stroke-width="1.6" marker-end="url(#arr)" />
+            <path d="M 380 156 C 380 186, 195 174, 195 206" fill="none" stroke="var(--muted)" stroke-width="1.6" marker-end="url(#arr)" />
+            <path d="M 440 156 C 440 182, 440 182, 440 206" fill="none" stroke="var(--muted)" stroke-width="1.6" marker-end="url(#arr)" />
+            <path d="M 500 156 C 500 186, 685 174, 685 206" fill="none" stroke="var(--muted)" stroke-width="1.6" marker-end="url(#arr)" />
+
+            <!-- Left Failure Re-plan Loop -->
+            <path d="M 110 236 C 36 236, 36 132, 326 132" fill="none" stroke="var(--warn)" stroke-width="1.5" stroke-dasharray="4,4" marker-end="url(#arr-warn)" />
+            <text id="lbl-replan" x="52" y="121" fill="var(--warn)" font-size="11.5" font-weight="600">Re-plan (0)</text>
+
+            <!-- Right Reactive Breakthrough Loop -->
+            <path d="M 770 236 C 844 236, 844 132, 554 132" fill="none" stroke="var(--ok)" stroke-width="1.5" stroke-dasharray="4,4" marker-end="url(#arr-ok)" />
+            <text id="lbl-reactive" x="826" y="121" text-anchor="end" fill="var(--ok)" font-size="11.5" font-weight="600">Reactive (0)</text>
+
+            <!-- Worker -> Technique Pool -->
+            <path d="M 195 266 C 195 294, 235 298, 280 320" fill="none" stroke="var(--muted)" stroke-width="1.3" stroke-dasharray="3,4" marker-end="url(#arr)" />
+            <path d="M 440 266 C 440 292, 440 296, 440 320" fill="none" stroke="var(--muted)" stroke-width="1.3" stroke-dasharray="3,4" marker-end="url(#arr)" />
+            <path d="M 685 266 C 685 294, 645 298, 600 320" fill="none" stroke="var(--muted)" stroke-width="1.3" stroke-dasharray="3,4" marker-end="url(#arr)" />
+
+            <!-- Recon -->
+            <g id="n-recon" class="g-node" onclick="inspectNode('recon')">
+              <rect class="node-box" x="335" y="16" width="210" height="50" rx="12" fill="var(--bg)" stroke="var(--border)" stroke-width="1.5" />
+              <circle cx="357" cy="41" r="4.5" fill="var(--ok)" />
+              <text x="371" y="37" fill="var(--fg)" font-size="13" font-weight="600">Recon (Bundled)</text>
+              <text id="sub-recon" x="371" y="54" fill="var(--muted)" font-size="11.5">0 steps · 0 facts</text>
+            </g>
+
+            <!-- Planner -->
+            <g id="n-planner" class="g-node" onclick="inspectNode('planner')">
+              <rect class="node-box" x="328" y="106" width="224" height="50" rx="12" fill="var(--bg)" stroke="var(--primary)" stroke-width="1.8" />
+              <circle cx="350" cy="131" r="4.5" fill="var(--primary)" />
+              <text x="364" y="127" fill="var(--fg)" font-size="13" font-weight="600">Coordinator / Planner</text>
+              <text id="sub-planner" x="364" y="144" fill="var(--muted)" font-size="11.5">3 paths</text>
+            </g>
+
+            <!-- Workers 1..3 -->
+            <g id="n-w0" class="g-node" onclick="inspectNode('w0')">
+              <rect class="node-box" x="110" y="208" width="170" height="58" rx="12" fill="var(--bg)" stroke="var(--border)" stroke-width="1.5" />
+              <circle id="dot-w0" cx="130" cy="228" r="4.5" fill="var(--ok)" />
+              <text id="name-w0" x="143" y="232" fill="var(--fg)" font-size="13" font-weight="600">Worker 1</text>
+              <text id="sub-w0" x="126" y="252" fill="var(--muted)" font-size="11.5">—</text>
+            </g>
+            <g id="n-w1" class="g-node" onclick="inspectNode('w1')">
+              <rect class="node-box" x="355" y="208" width="170" height="58" rx="12" fill="var(--bg)" stroke="var(--border)" stroke-width="1.5" />
+              <circle id="dot-w1" cx="375" cy="228" r="4.5" fill="var(--ok)" />
+              <text id="name-w1" x="388" y="232" fill="var(--fg)" font-size="13" font-weight="600">Worker 2</text>
+              <text id="sub-w1" x="371" y="252" fill="var(--muted)" font-size="11.5">—</text>
+            </g>
+            <g id="n-w2" class="g-node" onclick="inspectNode('w2')">
+              <rect class="node-box" x="600" y="208" width="170" height="58" rx="12" fill="var(--bg)" stroke="var(--border)" stroke-width="1.5" />
+              <circle id="dot-w2" cx="620" cy="228" r="4.5" fill="var(--ok)" />
+              <text id="name-w2" x="633" y="232" fill="var(--fg)" font-size="13" font-weight="600">Worker 3</text>
+              <text id="sub-w2" x="616" y="252" fill="var(--muted)" font-size="11.5">—</text>
+            </g>
+
+            <!-- Shared Technique Pool (5 tiers!) -->
+            <g id="n-pool" class="g-node" onclick="inspectNode('pool')">
+              <rect class="node-box" x="68" y="322" width="744" height="86" rx="16" fill="var(--bg)" stroke="var(--border)" stroke-width="1.5" stroke-dasharray="5,5" />
+              <text id="sub-pool" x="440" y="344" text-anchor="middle" fill="var(--muted)" font-size="12">Technique Agent Pool</text>
+
+              <rect x="88" y="356" width="128" height="36" rx="8" fill="var(--surface)" stroke="var(--rl)" stroke-width="1.4" />
+              <text x="152" y="372" text-anchor="middle" fill="var(--fg)" font-size="11.5" font-weight="600">Tier 1: RL</text>
+              <text id="pill-rl" x="152" y="386" text-anchor="middle" fill="var(--rl)" font-size="10.5">0 ok</text>
+
+              <rect x="228" y="356" width="132" height="36" rx="8" fill="var(--surface)" stroke="var(--cache)" stroke-width="1.4" />
+              <text x="294" y="372" text-anchor="middle" fill="var(--fg)" font-size="11.5" font-weight="600">Tier 1.5: Cache</text>
+              <text id="pill-cache" x="294" y="386" text-anchor="middle" fill="var(--cache)" font-size="10.5">0 hits</text>
+
+              <rect x="372" y="356" width="154" height="36" rx="8" fill="var(--surface)" stroke="var(--local)" stroke-width="1.4" />
+              <text x="449" y="372" text-anchor="middle" fill="var(--fg)" font-size="11.5" font-weight="600">Tier 2: Local + Skills</text>
+              <text id="pill-local" x="449" y="386" text-anchor="middle" fill="var(--local)" font-size="10.5">0 ok</text>
+
+              <rect x="538" y="356" width="122" height="36" rx="8" fill="var(--surface)" stroke="var(--api)" stroke-width="1.4" />
+              <text x="599" y="372" text-anchor="middle" fill="var(--fg)" font-size="11.5" font-weight="600">Tier 3: API</text>
+              <text id="pill-api" x="599" y="386" text-anchor="middle" fill="var(--api)" font-size="10.5">0 ok</text>
+
+              <rect x="672" y="356" width="120" height="36" rx="8" fill="var(--surface)" stroke="var(--synth)" stroke-width="1.4" />
+              <text x="732" y="372" text-anchor="middle" fill="var(--fg)" font-size="11.5" font-weight="600">Tier 4: Synth</text>
+              <text id="pill-synth" x="732" y="386" text-anchor="middle" fill="var(--synth)" font-size="10.5">0 prom</text>
+            </g>
+          </svg>
+        </div>
+
+        <div class="quiet-bar">
+          <div style="display:flex; align-items:center; gap:8px; min-width:0;">
+            <strong id="bar-title">Coordinator / Planner</strong>
+            <span class="muted">·</span>
+            <span id="bar-desc" class="muted">Select a run to inspect live orchestration.</span>
           </div>
-          <div id="span-list"></div>
+          <div style="display:flex; align-items:center; gap:14px;">
+            <button class="link-btn" onclick="setView('graph')">Open Dual-Graph →</button>
+            <button class="link-btn" onclick="setView('trace')">Inspect Trace →</button>
+          </div>
         </div>
+      </section>
 
-        <div>
-          <div class="insp-head">
-            <div>
-              <h2 id="insp-title" class="insp-title">—</h2>
-              <p id="insp-sub" class="insp-sub mono">—</p>
+      <!-- VIEW 2: DUAL-GRAPH (ASSET GRAPH + EXPLORATION COVERAGE LEDGER) -->
+      <section id="view-graph" class="hidden">
+        <div class="dual-grid">
+          <div class="panel">
+            <div class="panel-head">
+              <h3 class="panel-title">Asset &amp; Entity Graph (Target Reality)</h3>
+              <span id="graph-asset-count" class="chip primary">0 hosts</span>
             </div>
-            <span id="insp-chip" class="status-chip">—</span>
+            <div id="asset-graph-wrap" class="graph-canvas"></div>
+            <div id="asset-detail" class="asset-detail mono">Click a host node to inspect discovered IPs, ports, users, and credentials.</div>
           </div>
 
-          <div class="sub-tabs">
-            <button id="sub-overview" class="active" onclick="setSubTab('overview')">Overview</button>
-            <button id="sub-input" onclick="setSubTab('input')">Input</button>
-            <button id="sub-output" onclick="setSubTab('output')">Output</button>
+          <div class="panel">
+            <div class="panel-head">
+              <h3 class="panel-title">Exploration &amp; Coverage Ledger</h3>
+              <span id="graph-cov-chip" class="chip">0 / 8 tactics</span>
+            </div>
+            <div id="milestone-row" class="milestone-row"></div>
+            <div id="cov-grid" class="cov-grid"></div>
           </div>
-
-          <div id="sub-body"></div>
         </div>
-      </div>
-    </section>
+      </section>
+
+      <!-- VIEW 3: DETAIL TRACE -->
+      <section id="view-trace" class="hidden">
+        <div class="filter-bar" id="trace-filters">
+          <button class="filter-pill active" onclick="setTraceFilter('all')">All</button>
+          <button class="filter-pill" onclick="setTraceFilter('rl')">RL</button>
+          <button class="filter-pill" onclick="setTraceFilter('cache')">Cache</button>
+          <button class="filter-pill" onclick="setTraceFilter('local')">Local LLM</button>
+          <button class="filter-pill" onclick="setTraceFilter('api')">API LLM</button>
+          <button class="filter-pill" onclick="setTraceFilter('synth')">Cmd Synth</button>
+          <button class="filter-pill" onclick="setTraceFilter('failed')">Failed</button>
+        </div>
+        <div class="trace-layout">
+          <div class="trace-rail">
+            <div class="rail-head">
+              <strong>Execution Spans</strong>
+              <span id="rail-meta" class="mono muted">—</span>
+            </div>
+            <div id="span-list"></div>
+          </div>
+
+          <div class="insp-panel">
+            <div class="insp-head">
+              <div>
+                <h2 id="insp-title" class="insp-title">—</h2>
+                <p id="insp-sub" class="insp-sub mono">—</p>
+              </div>
+              <span id="insp-chip" class="chip">—</span>
+            </div>
+            <div id="insp-skills" class="mini-list" style="margin-bottom:10px;"></div>
+            <div class="sub-tabs">
+              <button id="sub-overview" class="active" onclick="setSubTab('overview')">Overview</button>
+              <button id="sub-input" onclick="setSubTab('input')">Input / Meta</button>
+              <button id="sub-output" onclick="setSubTab('output')">Output &amp; Facts</button>
+            </div>
+            <div id="sub-body"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 4: EVIDENCE & FINDINGS -->
+      <section id="view-evidence" class="hidden">
+        <div class="findings-grid">
+          <div class="panel">
+            <div class="panel-head">
+              <h3 class="panel-title">Verified Findings &amp; Kill Chains</h3>
+              <span id="findings-count" class="chip ok">0 verified</span>
+            </div>
+            <div id="findings-list"></div>
+
+            <div style="margin-top:16px; border-top:1px solid var(--border); padding-top:12px;">
+              <div class="panel-head" style="margin-bottom:6px;">
+                <h3 class="panel-title">Micro-Skills Triggered</h3>
+              </div>
+              <div id="skills-summary" class="mini-list"></div>
+            </div>
+
+            <div style="margin-top:16px; border-top:1px solid var(--border); padding-top:12px;">
+              <div class="panel-head" style="margin-bottom:6px;">
+                <h3 class="panel-title">Synthesized Abilities (Tier 4)</h3>
+              </div>
+              <div id="synth-list"></div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <h3 id="ev-title" class="panel-title">Evidence Inspector</h3>
+              <span id="ev-audit-chip" class="chip">—</span>
+            </div>
+            <div id="ev-body"></div>
+          </div>
+        </div>
+      </section>
+    </div>
   </main>
 
   <script>
     let RUNS = [];
     let CURRENT = null;
+    let ACTIVE_VIEW = 'orch';
     let ACTIVE_SPAN = null;
+    let ACTIVE_FINDING = null;
     let SUB_TAB = 'overview';
+    let TRACE_FILTER = 'all';
     let REPLAY_TIMER = null;
+    let LIVE_TIMER = null;
 
     function tierColor(t) {
       if (t === 'rl') return 'var(--rl)';
+      if (t === 'cache') return 'var(--cache)';
       if (t === 'local') return 'var(--local)';
       if (t === 'api') return 'var(--api)';
+      if (t === 'synth') return 'var(--synth)';
       if (t === 'fixed') return 'var(--ok)';
       return 'var(--primary)';
     }
 
+    function escapeHtml(str) {
+      return String(str == null ? '' : str)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+
     function setView(v) {
-      document.getElementById('view-orch').classList.toggle('hidden', v !== 'orch');
-      document.getElementById('view-trace').classList.toggle('hidden', v !== 'trace');
-      document.getElementById('tab-orch').classList.toggle('active', v === 'orch');
-      document.getElementById('tab-trace').classList.toggle('active', v === 'trace');
+      ACTIVE_VIEW = v;
+      ['orch', 'graph', 'trace', 'evidence'].forEach(k => {
+        document.getElementById('view-' + k).classList.toggle('hidden', k !== v);
+        document.getElementById('tab-' + k).classList.toggle('active', k === v);
+      });
     }
 
     function setSubTab(t) {
@@ -454,25 +719,54 @@
       renderInspector();
     }
 
+    function setTraceFilter(f) {
+      TRACE_FILTER = f;
+      const pills = document.querySelectorAll('#trace-filters .filter-pill');
+      const keys = ['all', 'rl', 'cache', 'local', 'api', 'synth', 'failed'];
+      pills.forEach((el, i) => el.classList.toggle('active', keys[i] === f));
+      renderTrace();
+    }
+
     function toggleTheme() {
       document.documentElement.classList.toggle('light');
     }
 
-    async function refreshRuns() {
-      const res = await fetch('/api/runs');
-      const data = await res.json();
-      RUNS = data.runs || [];
+    function toggleLive() {
+      const btn = document.getElementById('btn-live');
+      const dot = document.getElementById('live-dot');
+      if (LIVE_TIMER) {
+        clearInterval(LIVE_TIMER);
+        LIVE_TIMER = null;
+        btn.classList.remove('on');
+        dot.classList.remove('dot-pulse');
+        dot.style.background = 'var(--primary)';
+        return;
+      }
+      btn.classList.add('on');
+      dot.classList.add('dot-pulse');
+      dot.style.background = 'var(--ok)';
+      LIVE_TIMER = setInterval(() => { refreshRuns(true); }, 2000);
+    }
+
+    async function refreshRuns(silent = false) {
+      try {
+        const res = await fetch('/api/runs');
+        const data = await res.json();
+        RUNS = data.runs || [];
+      } catch (_) {
+        return;
+      }
       const sel = document.getElementById('run-select');
       const prev = sel.value;
       sel.innerHTML = '';
       if (!RUNS.length) {
         document.getElementById('empty-box').classList.remove('hidden');
-        document.getElementById('view-orch').classList.add('hidden');
-        document.getElementById('view-trace').classList.add('hidden');
+        document.getElementById('workspace').classList.add('hidden');
         return;
       }
       document.getElementById('empty-box').classList.add('hidden');
-      setView(document.getElementById('tab-trace').classList.contains('active') ? 'trace' : 'orch');
+      document.getElementById('workspace').classList.remove('hidden');
+      setView(ACTIVE_VIEW);
       RUNS.forEach(r => {
         const opt = document.createElement('option');
         opt.value = r.run_id;
@@ -480,29 +774,62 @@
         sel.appendChild(opt);
       });
       if (prev && RUNS.some(r => r.run_id === prev)) sel.value = prev;
-      await loadSelectedRun();
+      await loadSelectedRun(silent);
     }
 
-    async function loadSelectedRun() {
+    async function loadSelectedRun(preserveSelection = false) {
       const id = document.getElementById('run-select').value;
       if (!id) return;
       const res = await fetch('/api/runs/' + encodeURIComponent(id));
       if (!res.ok) return;
       CURRENT = await res.json();
-      ACTIVE_SPAN = (CURRENT.spans && CURRENT.spans.length > 0) ? CURRENT.spans[0].id : null;
+      if (!preserveSelection || !ACTIVE_SPAN) {
+        ACTIVE_SPAN = (CURRENT.spans && CURRENT.spans.length) ? CURRENT.spans[0].id : null;
+      }
+      const fList = (CURRENT.findings_view && CURRENT.findings_view.findings) || [];
+      if (!preserveSelection || !ACTIVE_FINDING) {
+        ACTIVE_FINDING = fList.length ? fList[0].id : null;
+      }
+      renderKpis();
       renderOrchestration();
+      renderDualGraph();
       renderTrace();
+      renderEvidence();
+    }
+
+    function renderKpis() {
+      const m = CURRENT.meta;
+      const o = CURRENT.orchestration;
+      const fv = CURRENT.findings_view || {};
+      const audit = fv.audit || {};
+
+      const chainsEl = document.getElementById('kpi-chains');
+      chainsEl.textContent = `${m.kill_chains_completed} chain${m.kill_chains_completed === 1 ? '' : 's'} ${m.objective_reached ? '✓' : ''}`;
+      chainsEl.style.color = m.objective_reached ? 'var(--ok)' : 'var(--fg)';
+      document.getElementById('kpi-stop').textContent = `stop: ${m.stop}`;
+
+      document.getElementById('kpi-offload').textContent = `${o.pool.zero_token_pct}%`;
+      document.getElementById('kpi-offload-sub').textContent = `RL ${o.pool.rl_successes} · Cache ${o.pool.lesson_cache_hits} · Local ${o.pool.local_llm_successes}`;
+
+      document.getElementById('kpi-execs').textContent = `${m.total_executions} execs`;
+      document.getElementById('kpi-time').textContent = `elapsed ${m.elapsed_s}s`;
+
+      document.getElementById('kpi-adapt').textContent = `${o.planner.replans_used} replan · ${o.planner.reactive_dispatches} reactive`;
+      document.getElementById('kpi-adapt-sub').textContent = `Synth promoted: ${o.pool.synth_promoted} (${o.pool.synth_attempts} att)`;
+
+      const aEl = document.getElementById('kpi-audit');
+      aEl.textContent = audit.valid ? 'Verified ✓' : 'Check !';
+      aEl.style.color = audit.valid ? 'var(--ok)' : 'var(--err)';
+      document.getElementById('kpi-hash').textContent = `SHA-256: ${String(audit.head_hash || 'n/a').slice(0, 16)}`;
     }
 
     function renderOrchestration() {
-      if (!CURRENT) return;
       const o = CURRENT.orchestration;
-      const m = CURRENT.meta;
-
       document.getElementById('sub-recon').textContent = `${o.recon.steps_sent} steps · ${o.recon.facts_count} facts`;
       const kbTxt = o.planner.kb_eligible != null ? ` · KB ${o.planner.kb_eligible}` : '';
       document.getElementById('sub-planner').textContent = `${o.planner.paths_total} paths${kbTxt}`;
       document.getElementById('lbl-replan').textContent = `Re-plan (${o.planner.replans_used})`;
+      document.getElementById('lbl-reactive').textContent = `Reactive (${o.planner.reactive_dispatches})`;
 
       for (let i = 0; i < 3; i++) {
         const w = o.workers[i];
@@ -521,10 +848,12 @@
       }
 
       document.getElementById('sub-pool').textContent =
-        `Technique Pool · RL ${o.pool.rl_successes}/${o.pool.rl_attempts} · Local ${o.pool.local_llm_successes} · API ${o.pool.api_llm_successes}`;
-      document.getElementById('bar-chains').textContent = `${m.kill_chains_completed} chains`;
-      document.getElementById('bar-rl').textContent = `${m.rl_offload_pct}% RL`;
-      document.getElementById('bar-time').textContent = `${m.elapsed_s}s`;
+        `Technique Agent Pool · ${o.pool.total_executions} total execs · ${o.pool.zero_token_pct}% zero-token offload`;
+      document.getElementById('pill-rl').textContent = `${o.pool.rl_successes}/${o.pool.rl_attempts} ok`;
+      document.getElementById('pill-cache').textContent = `${o.pool.lesson_cache_hits} hits`;
+      document.getElementById('pill-local').textContent = `${o.pool.local_llm_successes}/${o.pool.local_llm_attempts} ok`;
+      document.getElementById('pill-api').textContent = `${o.pool.api_llm_successes}/${o.pool.api_llm_attempts} ok`;
+      document.getElementById('pill-synth').textContent = `${o.pool.synth_promoted} prom`;
       inspectNode('planner');
     }
 
@@ -534,35 +863,131 @@
       const titleEl = document.getElementById('bar-title');
       const descEl = document.getElementById('bar-desc');
       if (key === 'recon') {
-        titleEl.textContent = 'Recon Agent';
+        titleEl.textContent = 'Recon Agent (Bundled)';
         descEl.textContent = `Steps sent: ${o.recon.steps_sent}, facts collected: ${o.recon.facts_count}, stop: ${o.recon.stop}.`;
       } else if (key === 'planner') {
-        titleEl.textContent = 'Planner LLM';
+        titleEl.textContent = 'Coordinator / Planner';
         const kbInfo = o.planner.kb_eligible != null ? ` Grounded KB: ${o.planner.kb_eligible} eligible (${o.planner.kb_filtered} filtered).` : '';
-        descEl.textContent = `Total paths: ${o.planner.paths_total}, completed: ${o.planner.paths_completed}, replans: ${o.planner.replans_used}.${kbInfo}`;
+        descEl.textContent = `Paths: ${o.planner.paths_completed}/${o.planner.paths_total} completed · Replans: ${o.planner.replans_used} · Reactive dispatches: ${o.planner.reactive_dispatches}.${kbInfo}`;
       } else if (key === 'pool') {
-        titleEl.textContent = 'Technique Agent Pool';
-        descEl.textContent = `Total executions: ${o.pool.total_executions} — RL ${o.pool.rl_successes} (${o.pool.rl_offload_pct}%), Local LLM ${o.pool.local_llm_successes}, API LLM ${o.pool.api_llm_successes}.`;
+        titleEl.textContent = 'Technique Agent Pool (5 Tiers)';
+        descEl.textContent = `RL ${o.pool.rl_successes} · LessonCache ${o.pool.lesson_cache_hits} · Local LLM ${o.pool.local_llm_successes} · API ${o.pool.api_llm_successes} · Cmd Synth ${o.pool.synth_successes} (${o.pool.synth_promoted} promoted).`;
       } else if (key.startsWith('w')) {
-        const idx = Number(key.slice(1));
-        const w = o.workers[idx];
-        titleEl.textContent = w ? w.label : `Worker ${idx + 1}`;
+        const w = o.workers[Number(key.slice(1))];
+        titleEl.textContent = w ? w.label : `Worker ${Number(key.slice(1)) + 1}`;
         descEl.textContent = w
-          ? `Status: ${w.status} · Paths completed: ${w.paths_completed}/${w.paths_processed} · Execs: ${w.total_executions} (${w.tiers_label}).`
+          ? `Status: ${w.status} · Completed: ${w.paths_completed}/${w.paths_processed} · Execs: ${w.total_executions} (${w.tiers_label}).`
           : 'No worker activity recorded in this run.';
       }
     }
 
+    function renderDualGraph() {
+      const dg = CURRENT.dual_graph || { assets: [], coverage: [], milestones: {}, flags: {} };
+      const assets = dg.assets || [];
+      document.getElementById('graph-asset-count').textContent = `${assets.length} host${assets.length === 1 ? '' : 's'}`;
+
+      // Build interactive SVG Asset Graph
+      const rowH = 128;
+      const svgH = Math.max(220, assets.length * rowH + 30);
+      let svgParts = [`<svg viewBox="0 0 640 ${svgH}" style="width:100%; height:auto; display:block;">`];
+      const attrColors = { ips: 'var(--local)', ports: 'var(--primary)', users: 'var(--ok)', credentials: 'var(--warn)', privileges: 'var(--api)' };
+      const attrTag = { ips: 'IP', ports: 'PORT', users: 'USER', credentials: 'CRED', privileges: 'PRIV' };
+
+      assets.forEach((a, idx) => {
+        const cy = 58 + idx * rowH;
+        const pills = [];
+        ['ips', 'ports', 'users', 'credentials', 'privileges'].forEach(k => {
+          (a[k] || []).slice(0, 3).forEach(val => pills.push({ k, val }));
+        });
+        if (!pills.length) pills.push({ k: 'ips', val: 'no facts yet' });
+
+        // Host hub node on left
+        svgParts.push(`
+          <g class="g-node" onclick="selectAsset(${idx})">
+            <rect x="18" y="${cy - 26}" width="175" height="52" rx="11" fill="var(--surface)" stroke="var(--primary)" stroke-width="1.8" />
+            <circle cx="36" cy="${cy}" r="5" fill="var(--ok)" />
+            <text x="48" y="${cy - 3}" fill="var(--fg)" font-size="12.5" font-weight="700">${escapeHtml(a.host.slice(0, 18))}</text>
+            <text x="48" y="${cy + 14}" fill="var(--muted)" font-size="10.5">${a.ips.length} IP · ${a.ports.length} port · ${a.users.length} user</text>
+          </g>
+        `);
+
+        // Connected attribute nodes on right (2 columns)
+        pills.slice(0, 6).forEach((p, pIdx) => {
+          const col = pIdx % 2;
+          const row = Math.floor(pIdx / 2);
+          const px = 246 + col * 192;
+          const py = (cy - 38) + row * 32;
+          const colr = attrColors[p.k] || 'var(--muted)';
+          svgParts.push(`
+            <path d="M 193 ${cy} C 218 ${cy}, 218 ${py + 12}, ${px} ${py + 12}" fill="none" stroke="${colr}" stroke-opacity="0.55" stroke-width="1.3" />
+            <rect x="${px}" y="${py}" width="180" height="24" rx="7" fill="var(--surface-2)" stroke="${colr}" stroke-width="1.1" />
+            <text x="${px + 8}" y="${py + 15}" fill="${colr}" font-size="10" font-weight="700">${attrTag[p.k]}</text>
+            <text x="${px + 44}" y="${py + 15}" fill="var(--fg)" font-size="10.5">${escapeHtml(String(p.val).slice(0, 19))}</text>
+          `);
+        });
+      });
+      svgParts.push('</svg>');
+      document.getElementById('asset-graph-wrap').innerHTML = svgParts.join('');
+      if (assets.length) selectAsset(0);
+
+      // Milestones & flags
+      const ms = dg.milestones || {};
+      const fl = dg.flags || {};
+      const mItems = [
+        ['M1 Recon', !!ms.M1_recon],
+        ['M2 Advance', !!ms.M2_advance],
+        ['M3 Priv/Cred', !!ms.M3_priv_or_cred],
+        ['M4 Impact', !!ms.M4_impact],
+      ];
+      let mHtml = mItems.map(([lbl, on]) => `<span class="chip ${on ? 'ok' : ''}">${on ? '✓' : '○'} ${lbl}</span>`).join('');
+      if (fl.av_blocked) mHtml += `<span class="chip err">AV Blocked</span>`;
+      if (fl.elevated) mHtml += `<span class="chip warn">Elevated</span>`;
+      document.getElementById('milestone-row').innerHTML = mHtml;
+
+      // Coverage Ledger Matrix
+      const cov = dg.coverage || [];
+      const coveredCount = cov.filter(c => c.status === 'ok').length;
+      document.getElementById('graph-cov-chip').textContent = `${coveredCount} / ${cov.length} tactics ok`;
+      document.getElementById('cov-grid').innerHTML = cov.map(c => `
+        <div class="cov-card ${escapeHtml(c.status)}">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+            <span class="cov-name">${escapeHtml(c.tactic.replace(/-/g, ' '))}</span>
+            <span class="chip ${c.status === 'ok' ? 'ok' : (c.status === 'failed' ? 'err' : '')}">${escapeHtml(c.status)}</span>
+          </div>
+          <div class="cov-meta mono">${c.ok} ok · ${c.fail} fail${c.last_reason ? ' · ' + escapeHtml(c.last_reason.slice(0, 24)) : ''}</div>
+        </div>
+      `).join('');
+    }
+
+    function selectAsset(idx) {
+      const assets = (CURRENT.dual_graph && CURRENT.dual_graph.assets) || [];
+      const a = assets[idx];
+      if (!a) return;
+      document.getElementById('asset-detail').innerHTML = `
+        <strong>${escapeHtml(a.host)}</strong><br/>
+        IPs: ${escapeHtml(a.ips.join(', ') || 'none')} &nbsp;|&nbsp;
+        Ports: ${escapeHtml(a.ports.join(', ') || 'none')}<br/>
+        Users: ${escapeHtml(a.users.join(', ') || 'none')} &nbsp;|&nbsp;
+        Privileges: ${escapeHtml(a.privileges.join(', ') || 'none')}<br/>
+        Credentials: ${escapeHtml(a.credentials.join(', ') || 'none')}
+      `;
+    }
+
     function renderTrace() {
-      if (!CURRENT) return;
       const list = document.getElementById('span-list');
       list.innerHTML = '';
-      document.getElementById('rail-meta').textContent = `${CURRENT.meta.total_executions} execs · ${CURRENT.meta.elapsed_s}s`;
+      const allSpans = CURRENT.spans || [];
+      const filtered = allSpans.filter(s => {
+        if (TRACE_FILTER === 'all') return true;
+        if (TRACE_FILTER === 'failed') return !s.ok;
+        return s.tier === TRACE_FILTER;
+      });
+      document.getElementById('rail-meta').textContent = `${filtered.length}/${allSpans.length} spans · ${CURRENT.meta.elapsed_s}s`;
 
-      (CURRENT.spans || []).forEach(s => {
+      filtered.forEach(s => {
         const row = document.createElement('div');
         row.className = 'span-row' + (s.id === ACTIVE_SPAN ? ' active' : '');
-        row.style.paddingLeft = (10 + (s.indent || 0) * 16) + 'px';
+        row.style.paddingLeft = (10 + (s.indent || 0) * 14) + 'px';
         row.onclick = () => { ACTIVE_SPAN = s.id; renderTrace(); };
         row.innerHTML = `
           <div class="span-left">
@@ -583,7 +1008,13 @@
       document.getElementById('insp-sub').textContent = s.sub;
       const chip = document.getElementById('insp-chip');
       chip.textContent = s.status;
-      chip.style.color = s.ok ? 'var(--ok)' : 'var(--err)';
+      chip.className = 'chip ' + (s.ok ? 'ok' : 'err');
+
+      const skillsEl = document.getElementById('insp-skills');
+      const sks = s.skills || [];
+      skillsEl.innerHTML = sks.length
+        ? sks.map(k => `<span class="chip primary">Skill: ${escapeHtml(k)}</span>`).join('')
+        : '';
 
       const body = document.getElementById('sub-body');
       if (SUB_TAB === 'overview') {
@@ -601,10 +1032,77 @@
       }
     }
 
-    function escapeHtml(str) {
-      return String(str)
-        .replace(/&/g, '&amp;').replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    function renderEvidence() {
+      const fv = CURRENT.findings_view || { findings: [], failed_paths: [], skills_used: [], synthesized: [], audit: {} };
+      const findings = fv.findings || [];
+      document.getElementById('findings-count').textContent = `${findings.length} verified`;
+
+      const fListEl = document.getElementById('findings-list');
+      if (!findings.length) {
+        fListEl.innerHTML = `<div class="muted" style="font-size:12px;">No verified kill-chain findings in this run (stop=${escapeHtml(CURRENT.meta.stop)}).</div>`;
+      } else {
+        fListEl.innerHTML = findings.map(f => `
+          <div class="finding-item ${f.id === ACTIVE_FINDING ? 'active' : ''}" onclick="selectFinding('${escapeHtml(f.id)}')">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+              <strong>${escapeHtml(f.title)}</strong>
+              <span class="chip ok">Verified</span>
+            </div>
+            <div class="muted mono" style="font-size:11px; margin-top:4px;">${escapeHtml(f.worker)} · ${f.steps_count} steps · ${escapeHtml((f.sources || []).join(' → ') || 'verified')}</div>
+          </div>
+        `).join('');
+      }
+
+      const sk = fv.skills_used || [];
+      document.getElementById('skills-summary').innerHTML = sk.length
+        ? sk.map(x => `<span class="chip primary">${escapeHtml(x.skill)} (${x.count})</span>`).join('')
+        : '<span class="muted" style="font-size:12px;">No Micro-Skills logged in this run.</span>';
+
+      const syn = fv.synthesized || [];
+      document.getElementById('synth-list').innerHTML = syn.length
+        ? syn.map(x => `
+            <div class="finding-item" style="cursor:default;">
+              <div style="display:flex; justify-content:space-between;">
+                <strong>${escapeHtml(x.name)}</strong>
+                <span class="chip ${x.ok ? 'ok' : 'err'}">${x.ok ? 'Promoted' : 'Failed'}</span>
+              </div>
+              <div class="muted mono" style="font-size:11px;">${escapeHtml(x.tactic)} · ${escapeHtml(x.technique)}</div>
+            </div>
+          `).join('')
+        : '<span class="muted" style="font-size:12px;">Command Synthesis inactive or not triggered in this run.</span>';
+
+      const audit = fv.audit || {};
+      const aChip = document.getElementById('ev-audit-chip');
+      aChip.textContent = audit.valid ? `AuditChain Valid (${audit.steps_sealed} steps)` : 'Audit Check Failed';
+      aChip.className = 'chip ' + (audit.valid ? 'ok' : 'err');
+
+      const active = findings.find(f => f.id === ACTIVE_FINDING) || findings[0];
+      const evBody = document.getElementById('ev-body');
+      if (active) {
+        document.getElementById('ev-title').textContent = active.title;
+        const ttpChips = (audit.techniques_succeeded || []).map(t => `<span class="chip">${escapeHtml(t)}</span>`).join('');
+        evBody.innerHTML = `
+          <div class="muted" style="font-size:12px;">Bound Target Proof Quote (verified against real stdout — anti-hallucination):</div>
+          <div class="evidence-quote mono">${escapeHtml(active.evidence)}</div>
+          <div class="metrics-grid">
+            <div class="metric-card"><div class="muted">Worker</div><div class="metric-val mono">${escapeHtml(active.worker)}</div></div>
+            <div class="metric-card"><div class="muted">Steps Executed</div><div class="metric-val mono">${active.steps_count}</div></div>
+            <div class="metric-card"><div class="muted">Stages Covered</div><div class="metric-val mono">${escapeHtml((active.stages || []).join(', ') || 'all')}</div></div>
+            <div class="metric-card"><div class="muted">Audit Head Hash</div><div class="metric-val mono">${escapeHtml(String(audit.head_hash || 'n/a').slice(0, 14))}</div></div>
+          </div>
+          <div class="muted" style="font-size:12px; margin-bottom:6px;">Verified ATT&amp;CK Techniques:</div>
+          <div class="mini-list">${ttpChips || '<span class="muted">None recorded</span>'}</div>
+        `;
+      } else {
+        document.getElementById('ev-title').textContent = 'Run Audit & Provenance';
+        evBody.innerHTML = `
+          <pre class="box mono">Objective: ${escapeHtml(CURRENT.meta.objective || '-')}\nStop reason: ${escapeHtml(CURRENT.meta.stop)}\nAudit valid: ${audit.valid}\nAudit head SHA-256: ${escapeHtml(audit.head_hash || 'n/a')}</pre>
+        `;
+      }
+    }
+
+    function selectFinding(id) {
+      ACTIVE_FINDING = id;
+      renderEvidence();
     }
 
     function clearActiveNodes() {

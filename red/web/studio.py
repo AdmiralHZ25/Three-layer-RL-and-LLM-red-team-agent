@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from red.caldera.audit import verify_audit_log
+from red.caldera.mapping import TACTIC_NAMES, tactic_class
 
 _STATIC_HTML = Path(__file__).resolve().parent / 'studio.html'
 
@@ -117,7 +118,10 @@ def _summarize_run_dir(runs_root: Path, run_dir: Path) -> dict:
         'elapsed_s': round(float(score.get('elapsed_s', summary.get('elapsed_s', 0.0)) or 0.0), 3),
         'total_executions': total_execs,
         'rl_offload_pct': rl_pct,
+        'lesson_cache_hits': int(summary.get('lesson_cache_hits', 0)),
         'replans_used': int(score.get('replans_used', summary.get('replans_used', 0))),
+        'reactive_dispatches': int(summary.get('reactive_dispatches', 0)),
+        'synth_promoted': int(summary.get('synth_promoted', 0)),
         'audit_valid': bool(score.get('audit_valid', audit_ok)),
         'has_kb': kb is not None,
         'mtime': mtime,
@@ -150,15 +154,21 @@ def _build_orchestration_view(summary: dict, score: dict, kb: Optional[dict], st
     if worker_stats:
         for wid, st in sorted(worker_stats.items()):
             rl_s = int(st.get('rl_successes', 0))
+            lc_s = int(st.get('lesson_cache_hits', 0))
             loc_s = int(st.get('local_llm_successes', 0))
             api_s = int(st.get('api_llm_successes', 0))
+            syn_s = int(st.get('synth_successes', 0))
             tiers = []
             if rl_s > 0:
                 tiers.append('RL')
+            if lc_s > 0:
+                tiers.append('Cache')
             if loc_s > 0:
                 tiers.append('Local')
             if api_s > 0:
                 tiers.append('API')
+            if syn_s > 0:
+                tiers.append('Synth')
             completed = int(st.get('paths_completed', st.get('paths_passed', 0)))
             failed = int(st.get('paths_failed', 0))
             status = 'completed' if completed > 0 else ('failed' if failed > 0 else 'idle')
@@ -171,8 +181,10 @@ def _build_orchestration_view(summary: dict, score: dict, kb: Optional[dict], st
                 'paths_failed': failed,
                 'total_executions': int(st.get('total_executions', 0)),
                 'rl_successes': rl_s,
+                'lesson_cache_hits': lc_s,
                 'local_llm_successes': loc_s,
                 'api_llm_successes': api_s,
+                'synth_successes': syn_s,
                 'tiers_label': ' + '.join(tiers) if tiers else 'Idle',
             })
     else:
@@ -193,8 +205,13 @@ def _build_orchestration_view(summary: dict, score: dict, kb: Optional[dict], st
 
     total_execs = int(score.get('total_executions', summary.get('total_executions', summary.get('steps_sent', len(steps)))))
     rl_ok = int(score.get('rl_successes', summary.get('rl_successes', summary.get('rl_actions', 0))))
+    cache_hits = int(summary.get('lesson_cache_hits', 0))
     local_ok = int(score.get('local_llm_successes', summary.get('local_llm_successes', summary.get('llm_actions', 0))))
     api_ok = int(score.get('api_llm_successes', summary.get('api_llm_successes', summary.get('api_llm_actions', 0))))
+    synth_att = int(summary.get('synth_attempts', 0))
+    synth_ok = int(summary.get('synth_successes', 0))
+    synth_prom = int(summary.get('synth_promoted', 0))
+    zero_token_pct = round(100.0 * (rl_ok + cache_hits) / total_execs, 1) if total_execs > 0 else 0.0
 
     return {
         'recon': {
@@ -206,6 +223,7 @@ def _build_orchestration_view(summary: dict, score: dict, kb: Optional[dict], st
             'paths_total': int(summary.get('paths_total', len(workers))),
             'paths_completed': len(summary.get('paths_completed', [])) if isinstance(summary.get('paths_completed'), list) else (1 if summary.get('objective_reached') else 0),
             'replans_used': int(summary.get('replans_used', 0)),
+            'reactive_dispatches': int(summary.get('reactive_dispatches', 0)),
             'kb_eligible': kb.get('total_eligible_abilities') if isinstance(kb, dict) else None,
             'kb_filtered': kb.get('filtered_out_count') if isinstance(kb, dict) else None,
         },
@@ -214,11 +232,214 @@ def _build_orchestration_view(summary: dict, score: dict, kb: Optional[dict], st
             'total_executions': total_execs,
             'rl_successes': rl_ok,
             'rl_attempts': int(summary.get('rl_attempts', rl_ok)),
+            'lesson_cache_hits': cache_hits,
             'local_llm_successes': local_ok,
             'local_llm_attempts': int(summary.get('local_llm_attempts', local_ok)),
             'api_llm_successes': api_ok,
             'api_llm_attempts': int(summary.get('api_llm_attempts', api_ok)),
+            'synth_attempts': synth_att,
+            'synth_successes': synth_ok,
+            'synth_promoted': synth_prom,
             'rl_offload_pct': round(100.0 * rl_ok / total_execs, 1) if total_execs > 0 else 0.0,
+            'zero_token_pct': zero_token_pct,
+        },
+    }
+
+
+def _build_dual_graph(summary: dict, steps: List[dict]) -> dict:
+    """Build Dual-Graph view (Asset Graph + Exploration/Coverage Ledger) with fallback for legacy runs."""
+    snap = summary.get('state_snapshot') if isinstance(summary.get('state_snapshot'), dict) else {}
+    raw_assets = snap.get('asset_graph') if isinstance(snap.get('asset_graph'), dict) else {}
+    assets_map: Dict[str, Dict[str, set]] = {}
+
+    def _node(host_name: str) -> Dict[str, set]:
+        key = (host_name or 'TARGET').strip().upper() or 'TARGET'
+        if key not in assets_map:
+            assets_map[key] = {'ips': set(), 'ports': set(), 'users': set(), 'credentials': set(), 'privileges': set()}
+        return assets_map[key]
+
+    if raw_assets:
+        for host, attrs in raw_assets.items():
+            node = _node(host)
+            if isinstance(attrs, dict):
+                for attr in ('ips', 'ports', 'users', 'credentials', 'privileges'):
+                    for v in (attrs.get(attr) or ()):
+                        node[attr].add(str(v))
+    else:
+        # Derive Asset Graph cleanly from facts & step targets on legacy runs
+        fallback_host = next((str(r.get('target')) for r in steps if r.get('target')), 'TARGET')
+        _node(fallback_host)
+        for item in (snap.get('facts') or ()):
+            if not isinstance(item, (list, tuple)) or len(item) != 2:
+                continue
+            k, v = str(item[0]).lower(), str(item[1])
+            if k == 'host':
+                _node(v)
+            elif k == 'ip':
+                _node(fallback_host)['ips'].add(v)
+            elif k == 'port':
+                _node(fallback_host)['ports'].add(v)
+            elif k == 'user':
+                _node(fallback_host)['users'].add(v)
+            elif k in ('credential', 'ntlm_hash', 'smb_access'):
+                _node(fallback_host)['credentials'].add(v)
+            elif k == 'privilege':
+                _node(fallback_host)['privileges'].add(v)
+        for rec in steps:
+            t_host = str(rec.get('target') or fallback_host)
+            for pair in (rec.get('new_facts') or ()):
+                if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+                    continue
+                k, v = str(pair[0]).lower(), str(pair[1])
+                if k == 'host':
+                    _node(v)
+                elif k == 'ip':
+                    _node(t_host)['ips'].add(v)
+                elif k == 'port':
+                    _node(t_host)['ports'].add(v)
+                elif k == 'user':
+                    _node(t_host)['users'].add(v)
+                elif k in ('credential', 'ntlm_hash', 'smb_access'):
+                    _node(t_host)['credentials'].add(v)
+                elif k == 'privilege':
+                    _node(t_host)['privileges'].add(v)
+
+    if not assets_map:
+        _node('TARGET')
+
+    assets = [
+        {
+            'host': host,
+            'ips': sorted(n['ips']),
+            'ports': sorted(n['ports']),
+            'users': sorted(n['users']),
+            'credentials': sorted(n['credentials']),
+            'privileges': sorted(n['privileges']),
+        }
+        for host, n in sorted(assets_map.items())
+    ]
+
+    # Exploration & Coverage Ledger across all 8 canonical ATT&CK tactics
+    cov_by_tactic: Dict[str, dict] = {
+        t: {'tactic': t, 'attempts': 0, 'ok': 0, 'fail': 0, 'status': 'untested', 'last_reason': '', 'abilities': []}
+        for t in TACTIC_NAMES
+    }
+    raw_cov = snap.get('coverage') if isinstance(snap.get('coverage'), dict) else {}
+    if raw_cov:
+        for key, rec in raw_cov.items():
+            t_raw = key.split(':', 1)[1] if ':' in key else key
+            canon = tactic_class(t_raw) or t_raw
+            entry = cov_by_tactic.setdefault(
+                canon, {'tactic': canon, 'attempts': 0, 'ok': 0, 'fail': 0, 'status': 'untested', 'last_reason': '', 'abilities': []}
+            )
+            entry['attempts'] += int(rec.get('attempts', 0))
+            entry['ok'] += int(rec.get('ok', 0))
+            entry['fail'] += int(rec.get('fail', 0))
+            if entry['ok'] > 0:
+                entry['status'] = 'ok'
+            elif entry['fail'] > 0:
+                entry['status'] = 'failed'
+                entry['last_reason'] = str(rec.get('last_reason') or entry['last_reason'])
+
+    for rec in steps:
+        t_raw = str(rec.get('tactic') or '')
+        canon = tactic_class(t_raw) or (t_raw.lower() if t_raw else '')
+        if not canon:
+            continue
+        entry = cov_by_tactic.setdefault(
+            canon, {'tactic': canon, 'attempts': 0, 'ok': 0, 'fail': 0, 'status': 'untested', 'last_reason': '', 'abilities': []}
+        )
+        ab = str(rec.get('ability_name') or rec.get('ability_id') or '')
+        if ab and ab not in entry['abilities']:
+            entry['abilities'].append(ab)
+        if not raw_cov:
+            entry['attempts'] += 1
+            if bool(rec.get('step_succeeded', rec.get('status') == '0')):
+                entry['ok'] += 1
+                entry['status'] = 'ok'
+            else:
+                entry['fail'] += 1
+                if entry['ok'] == 0:
+                    entry['status'] = 'failed'
+                    entry['last_reason'] = str(rec.get('reason') or '')
+
+    milestones = snap.get('milestones') if isinstance(snap.get('milestones'), dict) else {}
+    return {
+        'assets': assets,
+        'coverage': list(cov_by_tactic.values()),
+        'milestones': milestones,
+        'flags': {
+            'foothold': bool(snap.get('foothold')),
+            'elevated': bool(snap.get('elevated')),
+            'av_blocked': bool(snap.get('av_blocked')),
+            'access_denied_seen': bool(snap.get('access_denied_seen')),
+            'timeout_seen': bool(snap.get('timeout_seen')),
+            'facts_count': int(snap.get('facts_count', 0)),
+        },
+    }
+
+
+def _build_findings_view(summary: dict, score: dict, steps: List[dict], audit_ok: bool) -> dict:
+    """Build Evidence & Findings split-view (verified chains, skills telemetry, synthesized abilities, audit)."""
+    findings: List[dict] = []
+    chains = summary.get('kill_chains_completed')
+    if isinstance(chains, list) and chains:
+        for idx, ch in enumerate(chains, 1):
+            findings.append({
+                'id': f'chain_{idx}',
+                'title': f"{ch.get('path_id', f'path_{idx}')} · {ch.get('vector', 'kill-chain')}",
+                'kind': 'verified_chain',
+                'verified': True,
+                'worker': ch.get('worker_id', '-'),
+                'stages': ch.get('stages_covered') or [],
+                'sources': ch.get('sources') or [],
+                'abilities': ch.get('abilities') or [],
+                'steps_count': int(ch.get('steps_executed', 0)),
+                'evidence': ch.get('evidence') or summary.get('evidence') or '(verified without excerpt)',
+            })
+    elif summary.get('objective_reached'):
+        findings.append({
+            'id': 'objective_win',
+            'title': f"Objective Reached · {summary.get('mode', 'run')}",
+            'kind': 'verified_chain',
+            'verified': True,
+            'worker': summary.get('winner_worker') or 'agent',
+            'stages': [],
+            'sources': [],
+            'abilities': [],
+            'steps_count': len(steps),
+            'evidence': summary.get('evidence') or '(verified)',
+        })
+
+    # Micro-Skills usage & Synthesized abilities from steps.jsonl
+    skills_counts: Dict[str, int] = {}
+    synthesized: List[dict] = []
+    for idx, rec in enumerate(steps, 1):
+        meta = rec.get('meta') if isinstance(rec.get('meta'), dict) else {}
+        for sk in (meta.get('skills') or ()):
+            skills_counts[str(sk)] = skills_counts.get(str(sk), 0) + 1
+        src_low = str(rec.get('source') or '').lower()
+        if 'synth' in src_low:
+            synthesized.append({
+                'id': f'synth_{idx}',
+                'name': rec.get('ability_name') or rec.get('ability_id') or f'synth_{idx}',
+                'tactic': rec.get('tactic') or '-',
+                'technique': rec.get('technique') or '-',
+                'ok': bool(rec.get('step_succeeded', rec.get('status') == '0')),
+                'excerpt': rec.get('excerpt') or '',
+                'audit_hash': str(rec.get('entry_hash') or '')[:16],
+            })
+
+    return {
+        'findings': findings,
+        'failed_paths': summary.get('paths_failed') or [],
+        'skills_used': [{'skill': k, 'count': v} for k, v in sorted(skills_counts.items(), key=lambda kv: (-kv[1], kv[0]))],
+        'synthesized': synthesized,
+        'audit': {
+            'valid': bool(score.get('audit_valid', audit_ok)),
+            'head_hash': str(summary.get('audit_head_hash') or (steps[-1].get('entry_hash') if steps else '') or 'n/a'),
+            'steps_sealed': len(steps),
+            'techniques_succeeded': score.get('techniques_succeeded', []),
         },
     }
 
@@ -295,7 +516,18 @@ def _build_trace_spans(summary: dict, score: dict, kb: Optional[dict], steps: Li
     for idx, rec in enumerate(steps, 1):
         src = str(rec.get('source') or 'LLM')
         src_low = src.lower()
-        tier = 'rl' if src_low == 'rl' else ('api' if 'api' in src_low else ('local' if 'llm' in src_low else 'fixed'))
+        if src_low == 'rl':
+            tier = 'rl'
+        elif 'cache' in src_low:
+            tier = 'cache'
+        elif 'synth' in src_low:
+            tier = 'synth'
+        elif 'api' in src_low:
+            tier = 'api'
+        elif 'llm' in src_low:
+            tier = 'local'
+        else:
+            tier = 'fixed'
         ok = bool(rec.get('step_succeeded', rec.get('status') == '0'))
         meta = rec.get('meta') if isinstance(rec.get('meta'), dict) else {}
         wid = rec.get('worker_id') or rec.get('stage') or 'worker'
@@ -314,12 +546,14 @@ def _build_trace_spans(summary: dict, score: dict, kb: Optional[dict], steps: Li
             metrics.append(['RL U_t', f"{meta['u_score']} (τ={meta.get('tau')})"])
         elif 'confidence' in meta and meta['confidence'] is not None:
             metrics.append(['Logprob Conf', str(round(float(meta['confidence']), 3))])
+        skills_list = meta.get('skills') if isinstance(meta.get('skills'), list) else []
 
         spans.append({
             'id': f'step_{idx}',
             'indent': 1,
             'name': f"{wid} · {ab_name[:34]}",
             'tier': tier,
+            'skills': skills_list,
             'duration_label': dur_label,
             'status': 'Succeeded' if ok else f"Failed ({rec.get('reason', 'error')})",
             'ok': ok,
@@ -363,6 +597,8 @@ def load_run_detail(runs_root: Path, run_id: str) -> Optional[dict]:
         'run_id': run_id,
         'meta': _summarize_run_dir(Path(runs_root), run_dir),
         'orchestration': _build_orchestration_view(summary, score, kb, steps),
+        'dual_graph': _build_dual_graph(summary, steps),
+        'findings_view': _build_findings_view(summary, score, steps, audit_ok),
         'spans': _build_trace_spans(summary, score, kb, steps),
         'timeline_count': len(timeline),
         'has_purple_export': purple is not None,
